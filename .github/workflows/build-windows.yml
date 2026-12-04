@@ -28,6 +28,8 @@ jobs:
       # interroger nvidia-smi, on fixe donc l'architecture cible (80 = Ampere sm_80 ;
       # le PTX est JIT-compilé par le driver pour les GPU plus récents).
       CUDA_COMPUTE_CAP: "80"
+      # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA 12.4
+      NVCC_PREPEND_FLAGS: "-allow-unsupported-compiler"
 
     steps:
     - name: Checkout repository
@@ -40,6 +42,13 @@ jobs:
         cuda: '12.4.1'
         method: 'network'
         sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "visual_studio_integration"]'
+
+    # nvcc a besoin de cl.exe (MSVC) dans le PATH
+    - name: Set up MSVC environment
+      if: matrix.variant == 'cuda'
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
 
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
