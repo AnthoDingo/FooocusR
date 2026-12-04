@@ -40,6 +40,14 @@ pub struct Config {
     pub disable_ui: bool,
     #[serde(default)]
     pub enable_swagger: bool,
+
+    // Styles & prompt expansion
+    /// User styles directory (default: models_dir/../styles).
+    #[serde(default)]
+    pub styles_dir: Option<PathBuf>,
+    /// Enable prompt expansion by default (requests may override).
+    #[serde(default)]
+    pub prompt_expansion: bool,
 }
 
 fn default_sd_version() -> String {
@@ -67,6 +75,8 @@ impl Default for Config {
             ui_port: 7860,
             disable_ui: false,
             enable_swagger: false,
+            styles_dir: None,
+            prompt_expansion: false,
         }
     }
 }

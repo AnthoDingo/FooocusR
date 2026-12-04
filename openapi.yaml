@@ -23,8 +23,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenerationResponse'
+        '400':
+          description: Invalid request (e.g. unknown style)
         '500':
           description: Internal server error
+  /styles:
+    get:
+      summary: List available styles (built-in and user-defined).
+      operationId: listStyles
+      responses:
+        '200':
+          description: Style list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Style'
 components:
   schemas:
     GenerationRequest:
@@ -35,8 +50,15 @@ components:
           description: The text prompt for image generation.
         style:
           type: string
-          enum: [general, realistic, anime]
-          description: The artistic style for the generation.
+          description: (Legacy) a single style name, see GET /styles.
+        styles:
+          type: array
+          items:
+            type: string
+          description: Style names applied in order (merged with `style`). Each contributes a positive template and a negative prompt. Unknown names return 400.
+        prompt_expansion:
+          type: boolean
+          description: Append descriptive words to the prompt. Defaults to the server config value (false).
         n:
           type: integer
           description: Number of images to generate.
@@ -75,3 +97,16 @@ components:
         revised_prompt:
           type: string
           description: The prompt used for generation (may differ from input).
+    Style:
+      type: object
+      properties:
+        name:
+          type: string
+        prompt:
+          type: string
+          description: Positive template containing "{prompt}".
+        negative_prompt:
+          type: string
+      required:
+        - name
+        - prompt
