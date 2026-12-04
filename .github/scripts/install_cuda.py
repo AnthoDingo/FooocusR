@@ -19,8 +19,9 @@ import tarfile
 BASE = "https://developer.download.nvidia.com/compute/cuda/redist/"
 
 # Paquets nécessaires à candle (kernels nvcc + cudarc : driver, nvrtc, cublas, curand).
+# cuda_cccl fournit libcu++ (nv/target), inclus par cuda_fp16.h.
 # cuda_crt et libnvvm ne sont des paquets séparés qu'à partir de CUDA 13.
-PACKAGES = ["cuda_nvcc", "cuda_cudart", "cuda_nvrtc", "libcublas", "libcurand", "cuda_crt", "libnvvm"]
+PACKAGES = ["cuda_nvcc", "cuda_cccl", "cuda_cudart", "cuda_nvrtc", "libcublas", "libcurand", "cuda_crt", "libnvvm"]
 
 
 def fetch(url, dest):
@@ -62,7 +63,7 @@ def main():
             # Fusionne bin/, include/, lib/, nvvm/... dans le dossier de destination
             shutil.copytree(root, dest, dirs_exist_ok=True)
 
-    for required in ["include/cuda.h", "include/cublas_v2.h", "include/curand.h", "include/nvrtc.h"]:
+    for required in ["include/cuda.h", "include/cublas_v2.h", "include/curand.h", "include/nvrtc.h", "include/nv/target"]:
         if not os.path.isfile(os.path.join(dest, required)):
             sys.exit(f"Installation incomplète : {required} manquant")
     print(f"CUDA {version} installé dans {dest}")
