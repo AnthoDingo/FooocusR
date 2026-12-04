@@ -20,28 +20,38 @@ jobs:
             features: ""
             artifact: fooocusr-windows-x64
           - variant: cuda
+            cuda: "12.4.1"
             features: "--features cuda"
-            artifact: fooocusr-windows-x64-cuda
+            artifact: fooocusr-windows-x64-cuda12.4
+          - variant: cuda
+            cuda: "13.5.0"
+            features: "--features cuda"
+            artifact: fooocusr-windows-x64-cuda13.5
 
     env:
       # Pas de GPU sur le runner : bindgen_cuda (build de candle-kernels) ne peut pas
       # interroger nvidia-smi, on fixe donc l'architecture cible (80 = Ampere sm_80 ;
       # le PTX est JIT-compilé par le driver pour les GPU plus récents).
       CUDA_COMPUTE_CAP: "80"
-      # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA 12.4
+      # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA
       NVCC_PREPEND_FLAGS: "-allow-unsupported-compiler"
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    - name: Install CUDA toolkit
+    # Archives "redist" officielles NVIDIA (pas d'installeur réseau pour CUDA 13.5,
+    # et l'action Jimver/cuda-toolkit ne connaît pas les dernières versions).
+    - name: Install CUDA toolkit ${{ matrix.cuda }}
       if: matrix.variant == 'cuda'
-      uses: Jimver/cuda-toolkit@v0.2.19
-      with:
-        cuda: '12.4.1'
-        method: 'network'
-        sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "visual_studio_integration"]'
+      shell: pwsh
+      run: |
+        $root = "C:\cuda\${{ matrix.cuda }}"
+        python .github/scripts/install_cuda.py ${{ matrix.cuda }} $root windows-x86_64
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        "CUDA_PATH=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+        & "$root\bin\nvcc.exe" --version
 
     # nvcc a besoin de cl.exe (MSVC) dans le PATH
     - name: Set up MSVC environment
@@ -58,7 +68,7 @@ jobs:
     - name: Cache cargo
       uses: Swatinem/rust-cache@v2
       with:
-        key: ${{ matrix.variant }}
+        key: ${{ matrix.variant }}-${{ matrix.cuda }}
 
     - name: Build
       shell: pwsh
@@ -115,6 +125,4 @@ jobs:
         name: FooocusR ${{ steps.tag.outputs.tag }}
         prerelease: true
         generate_release_notes: true
-        files: |
-          dist/fooocusr-windows-x64.zip
-          dist/fooocusr-windows-x64-cuda.zip
+        files: dist/*.zip
