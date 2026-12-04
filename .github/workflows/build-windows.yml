@@ -11,19 +11,24 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - variant: cpu
+            os: windows-latest
             features: ""
             artifact: fooocusr-windows-x64
+          # La STL de Visual Studio 2026 (windows-latest) exige CUDA >= 13.4 :
+          # CUDA 12.4 se compile avec Visual Studio 2022.
           - variant: cuda
+            os: windows-2022
             cuda: "12.4.1"
             features: "--features cuda"
             artifact: fooocusr-windows-x64-cuda12.4
           - variant: cuda
+            os: windows-latest
             cuda: "13.5.0"
             features: "--features cuda"
             artifact: fooocusr-windows-x64-cuda13.5
@@ -68,7 +73,7 @@ jobs:
     - name: Cache cargo
       uses: Swatinem/rust-cache@v2
       with:
-        key: ${{ matrix.variant }}-${{ matrix.cuda }}
+        key: ${{ matrix.os }}-${{ matrix.variant }}-${{ matrix.cuda }}
 
     - name: Build
       shell: pwsh
