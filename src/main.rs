@@ -6,6 +6,8 @@ mod api;
 mod core;
 mod models;
 mod pipeline;
+mod prompt_expansion;
+mod styles;
 mod utils;
 mod web_ui;
 
@@ -80,6 +82,9 @@ async fn main() -> anyhow::Result<()> {
     println!("Steps: {}", config.default_steps);
     println!("CFG: {}", config.default_cfg_scale);
     println!("Disable UI: {}", config.disable_ui);
+
+    styles::init(&config);
+    prompt_expansion::set_enabled_by_default(config.prompt_expansion);
 
     let pipeline = Arc::new(DiffusionPipeline::from_config(&config)?);
 

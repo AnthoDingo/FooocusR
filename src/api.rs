@@ -17,7 +17,12 @@ use crate::core::config::Config;
 pub struct GenerationRequest {
     pub prompt: String,
     pub negative_prompt: Option<String>,
+    /// Legacy single style (still accepted).
     pub style: Option<String>,
+    /// Styles applied in order; merged with `style`.
+    pub styles: Option<Vec<String>>,
+    /// Append descriptive words to the prompt ("Fooocus V2"-like).
+    pub prompt_expansion: Option<bool>,
     pub n: Option<u32>,
     pub size: Option<SizeParam>,
     pub seed: Option<u64>,
@@ -76,6 +81,7 @@ pub struct ImageData {
 pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/v1/images/generations", post(handle_generation))
+        .route("/v1/styles", get(list_styles))
         .with_state(pipeline);
 
     if config.enable_swagger {
@@ -134,23 +140,30 @@ pub async fn handle_generation(
     State(pipeline): State<Arc<DiffusionPipeline>>,
     Json(payload): Json<GenerationRequest>,
 ) -> Result<Json<GenerationResponse>, (StatusCode, String)> {
-    let style = payload.style.as_deref().unwrap_or("general");
-    let prompt = match style {
-        "realistic" => format!("{}, photorealistic, highly detailed, 8k uhd, masterpiece, cinematic lighting", payload.prompt),
-        "anime" => format!("{}, anime style, illustration, vibrant colors, high quality", payload.prompt),
-        "general" => payload.prompt,
-        other => return Err((StatusCode::BAD_REQUEST, format!("Unknown style '{}'", other))),
-    };
     let bad = |m: String| (StatusCode::BAD_REQUEST, m);
     let n = payload.n.unwrap_or(1);
     if !(1..=MAX_N).contains(&n) {
         return Err(bad(format!("n must be between 1 and {}, got {}", MAX_N, n)));
     }
     let (width, height) = parse_size(payload.size.as_ref(), &pipeline.config).map_err(bad)?;
+    let base_seed = pipeline.resolve_seed(payload.seed);
+
+    let style_names = crate::styles::requested_styles(payload.style.as_deref(), payload.styles.as_deref());
+    let (mut prompt, style_negative) = crate::styles::registry()
+        .apply(&payload.prompt, &style_names)
+        .map_err(bad)?;
+    if crate::prompt_expansion::is_enabled(payload.prompt_expansion) {
+        prompt = crate::prompt_expansion::default_expander().expand(&prompt, base_seed);
+    }
+    let style = style_names.join(",");
     let steps = payload.steps;
     let cfg = payload.cfg;
-    let negative_prompt = payload.negative_prompt.unwrap_or_default();
-    let base_seed = pipeline.resolve_seed(payload.seed);
+    // Négatif utilisateur + négatifs des styles
+    let negative_prompt = [payload.negative_prompt.unwrap_or_default(), style_negative]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
 
     println!(
         "API Request received: Prompt='{}', Negative='{}', Style='{}', Size={}x{}, n={}, Steps={:?}, CFG={:?}, Seed={}",
@@ -224,4 +237,9 @@ mod tests {
         let b: GenerationRequest = serde_json::from_str(r#"{"prompt":"x","size":"256x256"}"#).unwrap();
         assert!(matches!(b.size, Some(SizeParam::Text(_))));
     }
+}
+
+/// GET /v1/styles : liste des styles disponibles.
+pub async fn list_styles() -> Json<Vec<crate::styles::Style>> {
+    Json(crate::styles::registry().list().to_vec())
 }
