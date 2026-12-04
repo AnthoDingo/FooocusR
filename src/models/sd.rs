@@ -1,5 +1,31 @@
 //! Paramètres des versions Stable Diffusion supportées.
-use candle_transformers::models::stable_diffusion::{clip, StableDiffusionConfig};
+use candle_transformers::models::stable_diffusion::{
+    clip, ddim::DDIMSchedulerConfig, euler_ancestral_discrete::EulerAncestralDiscreteSchedulerConfig,
+    schedulers::{PredictionType, Scheduler, SchedulerConfig},
+    StableDiffusionConfig,
+};
+
+/// Échantillonneurs disponibles dans candle-transformers 0.3.3.
+///
+/// Note : le défaut de Fooocus (DPM++ 2M SDE Karras) n'existe pas dans candle 0.3.3.
+/// `EulerA` est stochastique : il tire son bruit via `randn_like`, c'est-à-dire le RNG
+/// de l'appareil. Sur CPU candle 0.3 utilise `rand::thread_rng()` (non initialisable,
+/// `Device::set_seed` échoue), donc le résultat n'est pas reproductible même à seed fixe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerKind {
+    Ddim,
+    EulerA,
+}
+
+impl SchedulerKind {
+    pub fn parse(s: &str) -> anyhow::Result<Self> {
+        match s.to_ascii_lowercase().replace('-', "_").as_str() {
+            "ddim" => Ok(Self::Ddim),
+            "euler_a" | "euler_ancestral" | "euler_ancestral_discrete" => Ok(Self::EulerA),
+            other => anyhow::bail!("Scheduler inconnu '{}' (attendu: ddim ou euler_a)", other),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdVersion {
@@ -28,6 +54,28 @@ impl SdVersion {
         }
     }
 
+    /// Type de prédiction du UNet (identique à celui que candle passe à DDIM
+    /// dans `StableDiffusionConfig::v1_5` / `v2_1`).
+    pub fn prediction_type(self) -> PredictionType {
+        match self {
+            Self::V1_5 => PredictionType::Epsilon,
+            Self::V2_1 => PredictionType::VPrediction,
+        }
+    }
+
+    /// Construit le scheduler demandé en conservant le type de prédiction et le
+    /// beta schedule (scaled_linear 0.00085..0.012, comme les `Default` de candle).
+    pub fn build_scheduler(self, kind: SchedulerKind, steps: usize) -> anyhow::Result<Box<dyn Scheduler>> {
+        let prediction_type = self.prediction_type();
+        let s = match kind {
+            SchedulerKind::Ddim => DDIMSchedulerConfig { prediction_type, ..Default::default() }.build(steps)?,
+            SchedulerKind::EulerA => {
+                EulerAncestralDiscreteSchedulerConfig { prediction_type, ..Default::default() }.build(steps)?
+            }
+        };
+        Ok(s)
+    }
+
     pub fn clip_config(self) -> clip::Config {
         self.sd_config().clip
     }
@@ -37,6 +85,28 @@ impl SdVersion {
         match self {
             Self::V1_5 => 768,
             Self::V2_1 => 1024,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_scheduler_kinds() {
+        assert_eq!(SchedulerKind::parse("DDIM").unwrap(), SchedulerKind::Ddim);
+        assert_eq!(SchedulerKind::parse("euler-a").unwrap(), SchedulerKind::EulerA);
+        assert!(SchedulerKind::parse("dpmpp").is_err());
+    }
+
+    #[test]
+    fn builds_both_schedulers() {
+        for v in [SdVersion::V1_5, SdVersion::V2_1] {
+            for k in [SchedulerKind::Ddim, SchedulerKind::EulerA] {
+                let s = v.build_scheduler(k, 10).unwrap();
+                assert_eq!(s.timesteps().len(), 10);
+            }
         }
     }
 }

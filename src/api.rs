@@ -21,6 +21,9 @@ pub struct GenerationRequest {
     pub size: Option<Vec<u32>>,
     pub cfg: Option<f32>,
     pub steps: Option<u32>,
+    /// "ddim" | "euler_a" ; `sampler` est accepté comme alias.
+    #[serde(alias = "sampler")]
+    pub scheduler: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -106,13 +109,17 @@ pub async fn handle_generation(
     };
     let steps = payload.steps;
     let cfg = payload.cfg;
+    let scheduler = payload.scheduler;
+    if let Some(s) = scheduler.as_deref() {
+        crate::models::sd::SchedulerKind::parse(s).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
 
     println!("API Request received: Prompt='{}', Style='{}', Steps={:?}, CFG={:?}", prompt, style, steps, cfg);
 
     // La generation est bloquante (calcul intensif) : on la sort du runtime async.
     let p = Arc::clone(&pipeline);
     let pr = prompt.clone();
-    let result = tokio::task::spawn_blocking(move || p.generate(&pr, steps, cfg))
+    let result = tokio::task::spawn_blocking(move || p.generate_with_scheduler(&pr, steps, cfg, scheduler.as_deref()))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Task failed: {}", e)))?;
 

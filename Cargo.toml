@@ -21,3 +21,11 @@ tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.5", features = ["cors"] }
 # candle 0.3 n'est pas compatible avec half >= 2.5 (rand 0.9)
 half = "=2.4.1"
+
+[features]
+default = []
+# Backend NVIDIA (nécessite le CUDA toolkit / nvcc à la compilation).
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+cudnn = ["cuda", "candle-core/cudnn"]
+# Backend Apple Metal (macOS uniquement).
+metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]

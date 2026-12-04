@@ -25,6 +25,9 @@ pub struct Config {
     /// Version Stable Diffusion des poids CLIP/VAE : "v1.5" ou "v2.1"
     #[serde(default = "default_sd_version")]
     pub sd_version: String,
+    /// Échantillonneur par défaut : "euler_a" (défaut) ou "ddim"
+    #[serde(default = "default_scheduler")]
+    pub scheduler: String,
 
     // Resolution Defaults
     pub default_width: u32,
@@ -42,6 +45,10 @@ pub struct Config {
     pub enable_swagger: bool,
 }
 
+fn default_scheduler() -> String {
+    "euler_a".to_string()
+}
+
 fn default_sd_version() -> String {
     "v1.5".to_string()
 }
@@ -50,7 +57,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             device_type: DeviceType::Cpu,
-            gpu_ids: vec![0], // index dans DeviceManager::list_devices (0 = CPU),
+            gpu_ids: vec![0], // index dans DeviceManager::list_devices (0 = GPU si compilé avec cuda/metal, sinon CPU)
             models_dir: PathBuf::from("models"),
             output_dir: PathBuf::from("outputs"),
             default_steps: 20,
@@ -59,6 +66,7 @@ impl Default for Config {
             clip_skip: 1,
             precision: "f16".to_string(),
             sd_version: default_sd_version(),
+            scheduler: default_scheduler(),
             default_width: 512,
             default_height: 512,
             api_addr: "0.0.0.0".to_string(),

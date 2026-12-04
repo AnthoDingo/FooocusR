@@ -51,6 +51,12 @@ components:
         steps:
           type: integer
           description: Number of diffusion steps.
+        scheduler:
+          type: string
+          enum: [euler_a, ddim]
+          description: >-
+            Sampler/scheduler (alias field name `sampler`). Defaults to the server
+            config (`euler_a`). euler_a is stochastic and not reproducible on CPU.
       required:
         - prompt
     GenerationResponse:

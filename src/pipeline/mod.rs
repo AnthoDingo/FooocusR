@@ -1,7 +1,7 @@
 use crate::core::config::Config;
 use crate::core::device_manager::DeviceManager;
 use crate::models::clip::CLIP;
-use crate::models::sd::SdVersion;
+use crate::models::sd::{SchedulerKind, SdVersion};
 use crate::models::unet::UNet;
 use crate::models::vae::VAE;
 use candle_core::{DType, Device, Tensor, D};
@@ -58,7 +58,21 @@ impl DiffusionPipeline {
     }
 
     /// Génère une image ; renvoie un tenseur u8 [1, 3, H, W].
+    #[allow(dead_code)] // API publique (utilisée par les tests)
     pub fn generate(&self, prompt: &str, steps: Option<u32>, cfg: Option<f32>) -> anyhow::Result<Tensor> {
+        self.generate_with_scheduler(prompt, steps, cfg, None)
+    }
+
+    /// Comme `generate`, avec un scheduler explicite ("ddim" | "euler_a"),
+    /// sinon `config.scheduler`.
+    pub fn generate_with_scheduler(
+        &self,
+        prompt: &str,
+        steps: Option<u32>,
+        cfg: Option<f32>,
+        scheduler: Option<&str>,
+    ) -> anyhow::Result<Tensor> {
+        let scheduler_kind = SchedulerKind::parse(scheduler.unwrap_or(&self.config.scheduler))?;
         let steps = steps.unwrap_or(self.config.default_steps).max(1) as usize;
         let cfg_scale = cfg.unwrap_or(self.config.default_cfg_scale) as f64;
         let (w, h) = (self.config.default_width as usize, self.config.default_height as usize);
@@ -69,9 +83,12 @@ impl DiffusionPipeline {
             h
         );
 
-        println!("Starting pipeline: {}x{}, steps: {}, cfg: {}", w, h, steps, cfg_scale);
+        println!(
+            "Starting pipeline: {}x{}, steps: {}, cfg: {}, scheduler: {:?}",
+            w, h, steps, cfg_scale, scheduler_kind
+        );
 
-        let scheduler = self.version.sd_config_sized(Some(h), Some(w)).build_scheduler(steps)?;
+        let scheduler = self.version.build_scheduler(scheduler_kind, steps)?;
 
         // Embeddings [uncond ; cond] pour le Classifier-Free Guidance en un seul passage.
         let uncond = self.clip.encode("")?;
@@ -124,6 +141,24 @@ mod tests {
         let img = pipeline.generate("a red apple on a wooden table, photo", Some(15), Some(7.5))?;
         assert_eq!(img.dims(), &[1, 3, 512, 512]);
         std::fs::write(dir.join("e2e.png"), crate::utils::tensor_to_png(&img)?)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn generates_with_euler_ancestral_small() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS")?);
+        let config = Config {
+            models_dir: dir.clone(),
+            precision: "f32".into(),
+            default_width: 256,
+            default_height: 256,
+            ..Config::default()
+        };
+        let pipeline = DiffusionPipeline::from_config(&config)?;
+        let img = pipeline.generate_with_scheduler("a red apple", Some(6), Some(7.5), Some("euler_a"))?;
+        assert_eq!(img.dims(), &[1, 3, 256, 256]);
+        std::fs::write(dir.join("e2e_euler_a.png"), crate::utils::tensor_to_png(&img)?)?;
         Ok(())
     }
 }
