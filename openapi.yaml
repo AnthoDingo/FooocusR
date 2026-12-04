@@ -1,0 +1,77 @@
+openapi: 3.0.3
+info:
+  title: Fooocus Rust API
+  description: OpenAI-compatible API for image generation.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080/v1
+paths:
+  /images/generations:
+    post:
+      summary: Generate images from a prompt.
+      operationId: generateImages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerationRequest'
+      responses:
+        '200':
+          description: Successful generation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationResponse'
+        '500':
+          description: Internal server error
+components:
+  schemas:
+    GenerationRequest:
+      type: object
+      properties:
+        prompt:
+          type: string
+          description: The text prompt for image generation.
+        style:
+          type: string
+          enum: [general, realistic, anime]
+          description: The artistic style for the generation.
+        n:
+          type: integer
+          description: Number of images to generate.
+        size:
+          type: array
+          items:
+            type: integer
+          description: Target resolution [width, height].
+        cfg:
+          type: number
+          description: Classifier-Free Guidance scale.
+        steps:
+          type: integer
+          description: Number of diffusion steps.
+      required:
+        - prompt
+    GenerationResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageData'
+        created:
+          type: string
+          description: Timestamp of creation.
+      required:
+        - data
+        - created
+    ImageData:
+      type: object
+      properties:
+        b64_json:
+          type: string
+          description: Base64 encoded image data.
+        revised_prompt:
+          type: string
+          description: The prompt used for generation (may differ from input).

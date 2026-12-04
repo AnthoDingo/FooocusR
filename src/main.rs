@@ -52,6 +52,10 @@ struct Args {
     /// UI Port
     #[arg(long, default_value_t = 7860)]
     ui_port: u16,
+
+    /// Enable Swagger documentation
+    #[arg(long, default_value_t = false)]
+    enable_swagger: bool,
 }
 
 #[tokio::main]
