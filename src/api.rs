@@ -28,6 +28,9 @@ pub struct GenerationRequest {
     pub seed: Option<u64>,
     pub cfg: Option<f32>,
     pub steps: Option<u32>,
+    /// "ddim" | "euler_a" ; `sampler` est accepté comme alias.
+    #[serde(alias = "sampler")]
+    pub scheduler: Option<String>,
 }
 
 /// `size` : `[width, height]` ou chaîne OpenAI `"WxH"`.
@@ -164,6 +167,10 @@ pub async fn handle_generation(
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join(", ");
+    let scheduler = payload.scheduler;
+    if let Some(s) = scheduler.as_deref() {
+        crate::models::sd::SchedulerKind::parse(s).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
 
     println!(
         "API Request received: Prompt='{}', Negative='{}', Style='{}', Size={}x{}, n={}, Steps={:?}, CFG={:?}, Seed={}",
@@ -184,6 +191,7 @@ pub async fn handle_generation(
                     width: Some(width),
                     height: Some(height),
                     seed: Some(base_seed.wrapping_add(i)),
+                    scheduler: scheduler.clone(),
                 };
                 let (image, seed) = p.generate(&params)?;
                 Ok((crate::utils::tensor_to_png(&image)?, seed))

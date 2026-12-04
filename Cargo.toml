@@ -23,3 +23,11 @@ tower-http = { version = "0.5", features = ["cors"] }
 half = "=2.4.1"
 rand = "0.8"
 rand_distr = "0.4"
+
+[features]
+default = []
+# Backend NVIDIA (nécessite le CUDA toolkit / nvcc à la compilation).
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+cudnn = ["cuda", "candle-core/cudnn"]
+# Backend Apple Metal (macOS uniquement).
+metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]

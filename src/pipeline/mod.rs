@@ -1,7 +1,7 @@
 use crate::core::config::Config;
 use crate::core::device_manager::DeviceManager;
 use crate::models::clip::CLIP;
-use crate::models::sd::SdVersion;
+use crate::models::sd::{SchedulerKind, SdVersion};
 use crate::models::unet::UNet;
 use crate::models::vae::VAE;
 use candle_core::{DType, Device, Tensor, D};
@@ -21,6 +21,8 @@ pub struct GenerationParams {
     pub height: Option<u32>,
     /// Graine du bruit initial ; `None` => `config.default_seed`, sinon aléatoire.
     pub seed: Option<u64>,
+    /// "ddim" | "euler_a" ; `None` => `config.scheduler`.
+    pub scheduler: Option<String>,
 }
 
 /// Bruit gaussien N(0,1) reproductible (candle 0.3 ne permet pas de fixer la graine de `randn`).
@@ -92,6 +94,7 @@ impl DiffusionPipeline {
         let w = params.width.unwrap_or(self.config.default_width) as usize;
         let h = params.height.unwrap_or(self.config.default_height) as usize;
         let seed = self.resolve_seed(params.seed);
+        let scheduler_kind = SchedulerKind::parse(params.scheduler.as_deref().unwrap_or(&self.config.scheduler))?;
         anyhow::ensure!(
             w % 64 == 0 && h % 64 == 0 && w > 0 && h > 0,
             "width/height doivent être des multiples de 64 ({}x{})",
@@ -99,9 +102,12 @@ impl DiffusionPipeline {
             h
         );
 
-        println!("Starting pipeline: {}x{}, steps: {}, cfg: {}, seed: {}", w, h, steps, cfg_scale, seed);
+        println!(
+            "Starting pipeline: {}x{}, steps: {}, cfg: {}, seed: {}, scheduler: {:?}",
+            w, h, steps, cfg_scale, seed, scheduler_kind
+        );
 
-        let scheduler = self.version.sd_config_sized(Some(h), Some(w)).build_scheduler(steps)?;
+        let scheduler = self.version.build_scheduler(scheduler_kind, steps)?;
 
         // Embeddings [uncond ; cond] pour le Classifier-Free Guidance en un seul passage.
         let uncond = self.clip.encode(&params.negative_prompt)?;
@@ -170,11 +176,38 @@ mod tests {
             width: Some(256),
             height: Some(256),
             seed: Some(1234),
+            scheduler: Some("ddim".into()),
         };
         let (img, seed) = pipeline.generate(&params)?;
         assert_eq!(seed, 1234);
         assert_eq!(img.dims(), &[1, 3, 256, 256]);
         std::fs::write(dir.join("e2e.png"), crate::utils::tensor_to_png(&img)?)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn generates_with_euler_ancestral() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS")?);
+        let config = Config {
+            models_dir: dir.clone(),
+            precision: "f32".into(),
+            ..Config::default()
+        };
+        let pipeline = DiffusionPipeline::from_config(&config)?;
+        let params = GenerationParams {
+            prompt: "a red apple on a wooden table, photo".into(),
+            negative_prompt: String::new(),
+            steps: Some(15),
+            cfg: Some(7.5),
+            width: Some(512),
+            height: Some(512),
+            seed: Some(1),
+            scheduler: Some("euler_a".into()),
+        };
+        let (img, _) = pipeline.generate(&params)?;
+        assert_eq!(img.dims(), &[1, 3, 512, 512]);
+        std::fs::write(dir.join("e2e_euler_a.png"), crate::utils::tensor_to_png(&img)?)?;
         Ok(())
     }
 }

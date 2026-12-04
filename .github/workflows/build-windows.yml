@@ -12,10 +12,34 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cpu
+            features: ""
+            artifact: fooocusr-windows-x64
+          - variant: cuda
+            features: "--features cuda"
+            artifact: fooocusr-windows-x64-cuda
+
+    env:
+      # Pas de GPU sur le runner : bindgen_cuda (build de candle-kernels) ne peut pas
+      # interroger nvidia-smi, on fixe donc l'architecture cible (80 = Ampere sm_80 ;
+      # le PTX est JIT-compilé par le driver pour les GPU plus récents).
+      CUDA_COMPUTE_CAP: "80"
 
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+
+    - name: Install CUDA toolkit
+      if: matrix.variant == 'cuda'
+      uses: Jimver/cuda-toolkit@v0.2.19
+      with:
+        cuda: '12.4.1'
+        method: 'network'
+        sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "visual_studio_integration"]'
 
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
@@ -24,11 +48,15 @@ jobs:
 
     - name: Cache cargo
       uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ matrix.variant }}
 
     - name: Build
-      run: cargo build --release --locked
+      shell: pwsh
+      run: cargo build --release --locked ${{ matrix.features }}
 
     - name: Test
+      if: matrix.variant == 'cpu'
       run: cargo test --release --locked
 
     - name: Package
@@ -37,13 +65,13 @@ jobs:
         New-Item -ItemType Directory -Force -Path dist/fooocusr | Out-Null
         Copy-Item target/release/fooocusr.exe dist/fooocusr/
         Copy-Item openapi.yaml dist/fooocusr/
-        Compress-Archive -Path dist/fooocusr/* -DestinationPath dist/fooocusr-windows-x64.zip -Force
+        Compress-Archive -Path dist/fooocusr/* -DestinationPath dist/${{ matrix.artifact }}.zip -Force
 
     - name: Upload build artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: fooocusr-windows-x64
-        path: dist/fooocusr-windows-x64.zip
+        name: ${{ matrix.artifact }}
+        path: dist/${{ matrix.artifact }}.zip
 
   prerelease:
     # Publie une pre-release à chaque push sur main (pas sur les pull requests)
@@ -57,11 +85,12 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    - name: Download build artifact
+    - name: Download build artifacts
       uses: actions/download-artifact@v4
       with:
-        name: fooocusr-windows-x64
+        pattern: fooocusr-windows-x64*
         path: dist
+        merge-multiple: true
 
     - name: Compute tag
       id: tag
@@ -77,4 +106,6 @@ jobs:
         name: FooocusR ${{ steps.tag.outputs.tag }}
         prerelease: true
         generate_release_notes: true
-        files: dist/fooocusr-windows-x64.zip
+        files: |
+          dist/fooocusr-windows-x64.zip
+          dist/fooocusr-windows-x64-cuda.zip
