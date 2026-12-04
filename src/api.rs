@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
+use base64::Engine as _;
 use std::sync::Arc;
 use tokio::fs;
 use crate::pipeline::DiffusionPipeline;
@@ -116,11 +117,13 @@ pub async fn handle_generation(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Task failed: {}", e)))?;
 
     match result {
-        Ok(_) => {
+        Ok(image) => {
+            let png = crate::utils::tensor_to_png(&image)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("PNG encoding failed: {}", e)))?;
             let created = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             Ok(Json(GenerationResponse {
                 data: vec![ImageData {
-                    b64_json: "placeholder_base64_string".to_string(),
+                    b64_json: base64::engine::general_purpose::STANDARD.encode(png),
                     revised_prompt: Some(prompt),
                 }],
                 created,

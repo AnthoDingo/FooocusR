@@ -18,13 +18,13 @@ impl ContextualModule for DownsamplingBlock {
 }
 
 impl DownsamplingBlock {
-    pub fn new(dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
+    pub fn new(dim: usize, context_dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
         // stride 2 : divise la résolution par 2
         let cfg = Conv2dConfig { padding: 1, stride: 2, ..Default::default() };
         Ok(Self {
             conv: candle_nn::conv2d(dim, dim, 3, cfg, vb.pp("conv"))?,
             norm: candle_nn::group_norm(32, dim, 1e-5, vb.pp("norm"))?,
-            attention: AttentionBlock::new(dim, num_heads, vb.pp("attention"))?,
+            attention: AttentionBlock::new(dim, context_dim, num_heads, vb.pp("attention"))?,
         })
     }
 }

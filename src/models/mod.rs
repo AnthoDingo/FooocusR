@@ -1,6 +1,7 @@
 pub mod unet;
 pub mod clip;
 pub mod vae;
+pub mod sd;
 pub mod attention;
 pub mod mid_block;
 pub mod downsampling;
@@ -13,4 +14,48 @@ pub struct ModelContext {
     pub unet: unet::UNet,
     pub clip: clip::CLIP,
     pub vae: vae::VAE,
+}
+
+/// Tests avec de vrais poids SD 1.5 : `FOOOCUSR_TEST_WEIGHTS=<dir> cargo test -- --ignored`
+/// (`<dir>` contient `vae.safetensors` et `clip/{model.safetensors,tokenizer.json}`).
+#[cfg(test)]
+mod weight_tests {
+    use super::{clip::CLIP, sd::SdVersion, vae::VAE};
+    use candle_core::{DType, Device, Tensor, D};
+    use std::path::PathBuf;
+
+    fn dir() -> PathBuf {
+        PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS").expect("FOOOCUSR_TEST_WEIGHTS non défini"))
+    }
+
+    #[test]
+    #[ignore]
+    fn clip_encodes_prompts() -> anyhow::Result<()> {
+        let clip = CLIP::new(&dir().join("clip"), SdVersion::V1_5, &Device::Cpu, DType::F32)?;
+        let a = clip.encode("a photo of a cat")?;
+        let b = clip.encode("a painting of a mountain")?;
+        assert_eq!(a.dims(), &[1, 77, 768]);
+        let diff = (a - b)?.abs()?.mean_all()?.to_scalar::<f32>()?;
+        assert!(diff > 1e-3, "embeddings identiques pour des prompts différents");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn vae_roundtrip() -> anyhow::Result<()> {
+        let dev = Device::Cpu;
+        let vae = VAE::new(&dir().join("vae.safetensors"), SdVersion::V1_5, &dev, DType::F32)?;
+        // Dégradé horizontal en [-1, 1], 64x64
+        let row = Tensor::arange(0f32, 64., &dev)?.affine(2. / 63., -1.)?;
+        let img = row.reshape((1, 1, 1, 64))?.broadcast_as((1, 3, 64, 64))?.contiguous()?;
+        let z = vae.encode(&img)?;
+        assert_eq!(z.dims(), &[1, 4, 8, 8]);
+        let out = vae.decode(&z)?;
+        assert_eq!(out.dims(), &[1, 3, 64, 64]);
+        let expected = ((img + 1.)? * 127.5)?;
+        let err = (out.to_dtype(DType::F32)? - expected)?.abs()?.mean(D::Minus1)?.mean_all()?.to_scalar::<f32>()?;
+        assert!(err < 20., "erreur moyenne de reconstruction trop élevée: {}", err);
+        std::fs::write(dir().join("roundtrip.png"), crate::utils::tensor_to_png(&out)?)?;
+        Ok(())
+    }
 }

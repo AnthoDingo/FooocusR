@@ -11,12 +11,13 @@ pub struct AttentionBlock {
 }
 
 impl AttentionBlock {
-    pub fn new(dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
+    /// `context_dim` : dimension des embeddings texte (cross-attention).
+    pub fn new(dim: usize, context_dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
         let head_dim = dim / num_heads;
         Ok(Self {
             q_proj: candle_nn::linear(dim, dim, vb.pp("q_proj"))?,
-            k_proj: candle_nn::linear(dim, dim, vb.pp("k_proj"))?,
-            v_proj: candle_nn::linear(dim, dim, vb.pp("v_proj"))?,
+            k_proj: candle_nn::linear(context_dim, dim, vb.pp("k_proj"))?,
+            v_proj: candle_nn::linear(context_dim, dim, vb.pp("v_proj"))?,
             out_proj: candle_nn::linear(dim, dim, vb.pp("out_proj"))?,
             num_heads,
             head_dim,
@@ -34,7 +35,10 @@ impl AttentionBlock {
         };
 
         let q = self.q_proj.forward(&seq)?;
-        let kv_src = context.unwrap_or(&seq);
+        let kv_src = match context {
+            Some(ctx) => ctx,
+            None => candle_core::bail!("AttentionBlock: contexte requis (cross-attention)"),
+        };
         let k = self.k_proj.forward(kv_src)?;
         let v = self.v_proj.forward(kv_src)?;
 

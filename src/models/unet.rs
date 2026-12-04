@@ -23,7 +23,7 @@ pub struct UNet {
 impl UNet {
     /// `vbs` : un VarBuilder par appareil (mêmes poids), utilisé pour répartir
     /// les blocs sur plusieurs GPUs.
-    pub fn new(vbs: &[VarBuilder], input_channels: usize, hidden_dim: usize) -> Result<Self> {
+    pub fn new(vbs: &[VarBuilder], input_channels: usize, hidden_dim: usize, context_dim: usize) -> Result<Self> {
         if vbs.is_empty() {
             candle_core::bail!("UNet::new: aucun VarBuilder fourni");
         }
@@ -37,15 +37,15 @@ impl UNet {
         let mut down_blocks: Vec<Box<dyn ContextualModule>> = Vec::new();
         for i in 0..NUM_LEVELS {
             let vb = vbs[i % n].pp(format!("down_{}", i));
-            down_blocks.push(Box::new(DownsamplingBlock::new(hidden_dim, 8, vb)?));
+            down_blocks.push(Box::new(DownsamplingBlock::new(hidden_dim, context_dim, 8, vb)?));
         }
 
-        let mid_block = Box::new(MiddleBlock::new(vbs[Self::mid_idx(n)].pp("mid_block"), hidden_dim)?);
+        let mid_block = Box::new(MiddleBlock::new(vbs[Self::mid_idx(n)].pp("mid_block"), hidden_dim, context_dim)?);
 
         let mut up_blocks: Vec<Box<dyn ContextualModule>> = Vec::new();
         for i in 0..NUM_LEVELS {
             let vb = vbs[i % n].pp(format!("up_{}", i));
-            up_blocks.push(Box::new(UpsamplingBlock::new(hidden_dim, 8, vb)?));
+            up_blocks.push(Box::new(UpsamplingBlock::new(hidden_dim, context_dim, 8, vb)?));
         }
 
         let conv_out = candle_nn::conv2d(hidden_dim, input_channels, 3, pad, vbs[0].pp("conv_out"))?;
@@ -103,10 +103,10 @@ mod tests {
     fn unet_forward_and_scheduler_step_keep_latent_shape() -> Result<()> {
         let dev = Device::Cpu;
         let vb = VarBuilder::zeros(DType::F32, &dev);
-        let unet = UNet::new(&[vb], 4, 64)?;
+        let unet = UNet::new(&[vb], 4, 64, 32)?;
         let x = Tensor::randn(0f32, 1f32, (1, 4, 32, 32), &dev)?;
         let t = Tensor::new(&[3f32], &dev)?;
-        let ctx = Tensor::zeros((1, 5, 64), DType::F32, &dev)?;
+        let ctx = Tensor::zeros((1, 5, 32), DType::F32, &dev)?;
         let eps = unet.forward(&x, &t, &ctx)?;
         assert_eq!(eps.dims(), x.dims());
 

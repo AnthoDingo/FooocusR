@@ -18,12 +18,12 @@ impl ContextualModule for MiddleBlock {
 }
 
 impl MiddleBlock {
-    pub fn new(vb: VarBuilder, dim: usize) -> Result<Self> {
+    pub fn new(vb: VarBuilder, dim: usize, context_dim: usize) -> Result<Self> {
         let cfg = Conv2dConfig { padding: 1, ..Default::default() };
         Ok(Self {
             conv1: candle_nn::conv2d(dim, dim, 3, cfg, vb.pp("conv1"))?,
             conv2: candle_nn::conv2d(dim, dim, 3, cfg, vb.pp("conv2"))?,
-            attention: AttentionBlock::new(dim, 8, vb.pp("attention"))?,
+            attention: AttentionBlock::new(dim, context_dim, 8, vb.pp("attention"))?,
         })
     }
 }

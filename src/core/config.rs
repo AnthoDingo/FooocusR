@@ -22,6 +22,9 @@ pub struct Config {
     pub default_seed: Option<u64>,
     pub clip_skip: u32,
     pub precision: String, // "f16", "bf16", "f32"
+    /// Version Stable Diffusion des poids CLIP/VAE : "v1.5" ou "v2.1"
+    #[serde(default = "default_sd_version")]
+    pub sd_version: String,
 
     // Resolution Defaults
     pub default_width: u32,
@@ -39,6 +42,10 @@ pub struct Config {
     pub enable_swagger: bool,
 }
 
+fn default_sd_version() -> String {
+    "v1.5".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -51,8 +58,9 @@ impl Default for Config {
             default_seed: None,
             clip_skip: 1,
             precision: "f16".to_string(),
-            default_width: 1024,
-            default_height: 1024,
+            sd_version: default_sd_version(),
+            default_width: 512,
+            default_height: 512,
             api_addr: "0.0.0.0".to_string(),
             api_port: 8080,
             ui_addr: "0.0.0.0".to_string(),

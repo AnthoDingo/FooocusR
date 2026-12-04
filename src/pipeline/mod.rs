@@ -2,6 +2,7 @@ use crate::core::config::Config;
 use crate::core::device_manager::DeviceManager;
 use crate::core::weights::WeightLoader;
 use crate::models::clip::CLIP;
+use crate::models::sd::SdVersion;
 use crate::models::unet::UNet;
 use crate::models::vae::VAE;
 use candle_core::{DType, Device, Tensor};
@@ -25,7 +26,7 @@ pub struct DiffusionPipeline {
 
 impl DiffusionPipeline {
     /// Charge les modèles depuis `config.models_dir` :
-    /// `unet.safetensors`, `vae.safetensors` et `clip/tokenizer.json`.
+    /// `unet.safetensors`, `vae.safetensors` et `clip/{tokenizer.json,model.safetensors}`.
     pub fn from_config(config: &Config) -> anyhow::Result<Self> {
         let dir = &config.models_dir;
         Self::new(
@@ -59,17 +60,16 @@ impl DiffusionPipeline {
         };
         let main = &devices[0];
 
-        let clip = CLIP::new(clip_dir, main, dtype, HIDDEN_DIM)?;
-
-        let vae_vb = WeightLoader::load_safetensors(vae_path, main, dtype)?;
-        let vae = VAE::new(vae_vb)?;
+        let version = SdVersion::parse(&config.sd_version)?;
+        let clip = CLIP::new(clip_dir, version, main, dtype)?;
+        let vae = VAE::new(vae_path, version, main, dtype)?;
 
         // Un VarBuilder par appareil pour répartir l'UNet (pipeline parallelism).
         let unet_vbs = devices
             .iter()
             .map(|d| WeightLoader::load_safetensors(unet_path, d, dtype))
             .collect::<candle_core::Result<Vec<_>>>()?;
-        let unet = UNet::new(&unet_vbs, LATENT_CHANNELS, HIDDEN_DIM)?;
+        let unet = UNet::new(&unet_vbs, LATENT_CHANNELS, HIDDEN_DIM, clip.hidden_dim)?;
 
         Ok(Self {
             unet,
@@ -82,6 +82,7 @@ impl DiffusionPipeline {
         })
     }
 
+    /// Génère une image ; renvoie un tenseur u8 [1, 3, H, W].
     pub fn generate(&self, prompt: &str, steps: Option<u32>, cfg: Option<f32>) -> anyhow::Result<Tensor> {
         let steps = steps.unwrap_or(self.config.default_steps).max(1);
         let cfg_scale = cfg.unwrap_or(self.config.default_cfg_scale) as f64;
@@ -95,7 +96,10 @@ impl DiffusionPipeline {
         let cond_embeddings = self.clip.encode(prompt)?;
         let uncond_embeddings = self.clip.encode("")?;
 
-        let latent_shape = (1, LATENT_CHANNELS, 64, 64);
+        // Latents = image / 8 ; l'UNet impose un multiple de 16 (soit 128 px).
+        let (w, h) = (self.config.default_width as usize, self.config.default_height as usize);
+        anyhow::ensure!(w % 128 == 0 && h % 128 == 0, "width/height doivent être multiples de 128 ({}x{})", w, h);
+        let latent_shape = (1, LATENT_CHANNELS, h / 8, w / 8);
         let mut latents = Tensor::randn(0f32, 1f32, latent_shape, device)?.to_dtype(self.dtype)?;
 
         for i in (0..steps as usize).rev() {

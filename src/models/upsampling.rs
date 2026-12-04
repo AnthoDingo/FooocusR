@@ -21,12 +21,12 @@ impl ContextualModule for UpsamplingBlock {
 }
 
 impl UpsamplingBlock {
-    pub fn new(dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
+    pub fn new(dim: usize, context_dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
         let cfg = Conv2dConfig { padding: 1, ..Default::default() };
         Ok(Self {
             conv: candle_nn::conv2d(dim, dim, 3, cfg, vb.pp("conv"))?,
             norm: candle_nn::group_norm(32, dim, 1e-5, vb.pp("norm"))?,
-            attention: AttentionBlock::new(dim, num_heads, vb.pp("attention"))?,
+            attention: AttentionBlock::new(dim, context_dim, num_heads, vb.pp("attention"))?,
         })
     }
 }
