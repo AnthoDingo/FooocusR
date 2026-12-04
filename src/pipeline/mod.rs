@@ -230,15 +230,15 @@ mod tests {
             // f16 : en f32 le UNet SDXL (~10 Go) + encoders dépassent 15 Go de RAM.
             precision: "f16".into(),
             sd_version: "xl".into(),
-            default_width: 512,
-            default_height: 512,
+            default_width: 1024,
+            default_height: 1024,
             ..Config::default()
         };
         let pipeline = DiffusionPipeline::from_config(&config)?;
         let params = GenerationParams {
             prompt: "a red apple on a wooden table, photo".into(),
             negative_prompt: String::new(),
-            steps: Some(3),
+            steps: Some(20),
             cfg: Some(7.0),
             width: None,
             height: None,
@@ -246,7 +246,7 @@ mod tests {
             scheduler: Some("ddim".into()),
         };
         let (img, _) = pipeline.generate(&params)?;
-        assert_eq!(img.dims(), &[1, 3, 512, 512]);
+        assert_eq!(img.dims(), &[1, 3, 1024, 1024]);
         std::fs::write(dir.join("e2e_xl.png"), crate::utils::tensor_to_png(&img)?)?;
         Ok(())
     }
