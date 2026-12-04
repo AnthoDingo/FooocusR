@@ -1,5 +1,5 @@
-use candle_core::{Tensor, Result};
-use candle_nn::{Module, VarBuilder, Linear};
+use candle_core::{Result, Tensor};
+use candle_nn::{Linear, Module, VarBuilder};
 
 pub struct TimeEmbedding {
     pub projection: Linear,
@@ -7,15 +7,12 @@ pub struct TimeEmbedding {
 
 impl TimeEmbedding {
     pub fn new(input_dim: usize, hidden_dim: usize, vb: VarBuilder) -> Result<Self> {
-        // Projection du timestep (scalaire) vers une dimension plus riche
-        let projection = candle_nn::linear(input_dim, hidden_dim, vb.pp("projection"))?;
-        Ok(Self { projection })
+        Ok(Self { projection: candle_nn::linear(input_dim, hidden_dim, vb.pp("projection"))? })
     }
 
-    /// Transforme un scalaire de timestep en un tenseur d'embedding.
+    /// Transforme un timestep (scalaire ou [B]) en embedding [B, hidden_dim].
     pub fn forward(&self, timestep: &Tensor) -> Result<Tensor> {
-        // Le timestep est souvent injecté via une sinusoïde (Positional Encoding) 
-        // avant d'être projeté par cette couche linéaire.
-        self.projection.forward(timestep)
+        let t = timestep.flatten_all()?.unsqueeze(1)?;
+        self.projection.forward(&t)
     }
 }

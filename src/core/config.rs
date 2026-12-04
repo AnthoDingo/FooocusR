@@ -35,13 +35,15 @@ pub struct Config {
 
     // UI Settings
     pub disable_ui: bool,
+    #[serde(default)]
+    pub enable_swagger: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
             device_type: DeviceType::Cpu,
-            gpu_ids: vec![0],
+            gpu_ids: vec![0], // index dans DeviceManager::list_devices (0 = CPU),
             models_dir: PathBuf::from("models"),
             output_dir: PathBuf::from("outputs"),
             default_steps: 20,
@@ -56,6 +58,7 @@ impl Default for Config {
             ui_addr: "0.0.0.0".to_string(),
             ui_port: 7860,
             disable_ui: false,
+            enable_swagger: false,
         }
     }
 }

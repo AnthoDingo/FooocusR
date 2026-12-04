@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use anyhow::Context;
-use crate::core::config::{Config, DeviceType};
+use crate::core::config::Config;
 use crate::core::path_utils::get_models_dir;
 
 pub const CONFIG_FILE: &str = "config.json";

@@ -1,6 +1,6 @@
-use candle_core::{Tensor, Device, Result};
-use std::f32::consts::PI;
+use candle_core::{Result, Tensor};
 
+#[derive(Debug, Clone, Copy)]
 pub enum SchedulerType {
     Euler,
     DPMPlus2M,
@@ -10,72 +10,56 @@ pub struct Scheduler {
     pub beta_schedule: Vec<f32>,
     pub alpha_schedule: Vec<f32>,
     pub alpha_bar_schedule: Vec<f32>,
-    pub device: Device,
     pub scheduler_type: SchedulerType,
 }
 
 impl Scheduler {
-    pub fn new(steps: usize, device: &Device, scheduler_type: SchedulerType) -> Self {
-        let beta_start = 0.000875;
-        let beta_end = 0.01275;
-        
+    pub fn new(steps: usize, scheduler_type: SchedulerType) -> Self {
+        let steps = steps.max(1);
+        let beta_start = 0.000875f32;
+        let beta_end = 0.01275f32;
+
         let beta_schedule: Vec<f32> = (0..steps)
-            .map(|i| beta_start + (beta_end - beta_start) * (i as f32 / (steps - 1) as f32))
+            .map(|i| {
+                // évite la division par zéro quand steps == 1
+                let frac = if steps > 1 { i as f32 / (steps - 1) as f32 } else { 0.0 };
+                beta_start + (beta_end - beta_start) * frac
+            })
             .collect();
 
-        let mut alpha_schedule = vec![0.0; steps];
-        let mut alpha_bar_schedule = vec![0.0; steps];
-        
-        let mut current_alpha_bar = 1.0;
-        for i in 0..steps {
-            let alpha = 1.0 - beta_schedule[i];
-            alpha_schedule[i] = alpha;
-            current_alpha_bar *= alpha;
-            alpha_bar_schedule[i] = current_alpha_bar;
-        }
+        let alpha_schedule: Vec<f32> = beta_schedule.iter().map(|b| 1.0 - b).collect();
+        let alpha_bar_schedule: Vec<f32> = alpha_schedule
+            .iter()
+            .scan(1.0f32, |acc, a| {
+                *acc *= a;
+                Some(*acc)
+            })
+            .collect();
 
-        Self {
-            beta_schedule,
-            alpha_schedule,
-            alpha_bar_schedule,
-            device: device.clone(),
-            scheduler_type,
-        }
+        Self { beta_schedule, alpha_schedule, alpha_bar_schedule, scheduler_type }
     }
 
+    pub fn len(&self) -> usize {
+        self.alpha_bar_schedule.len()
+    }
+
+    /// Pas déterministe (type DDIM) de t = step_idx vers t-1.
     pub fn step(&self, latents: &Tensor, noise_pred: &Tensor, step_idx: usize) -> Result<Tensor> {
-        let alpha_bar_prev = if step_idx == 0 {
-            1.0f32
-        } else {
-            self.alpha_bar_schedule[step_idx - 1]
-        };
-        
-        let alpha_bar = self.alpha_bar_schedule[step_idx];
-        let alpha = self.alpha_schedule[step_idx];
+        if step_idx >= self.len() {
+            candle_core::bail!("step index {} hors limites ({} étapes)", step_idx, self.len());
+        }
+        let alpha_bar = self.alpha_bar_schedule[step_idx] as f64;
+        let alpha_bar_prev = if step_idx == 0 { 1.0 } else { self.alpha_bar_schedule[step_idx - 1] as f64 };
 
         match self.scheduler_type {
-            SchedulerType::Euler => {
-                // x_{t-1} = (x_t - (1 - alpha) * beta * noise_pred) / sqrt(alpha)
-                // Simplified Euler for DDPM:
-                let variance = (1.0 - alpha_bar) / (1.0 - alpha_bar_prev);
-                let denom = alpha_bar_prev.sqrt();
-                
-                // x_{t-1} = (x_t - (1 - alpha_bar_prev) / sqrt(1 - alpha_bar) * noise_pred) / sqrt(alpha_bar)
-                // Actually, standard Euler step in many implementations:
-                // x_{t-1} = x_t - (1/sqrt(alpha_t)) * (beta_t / sqrt(1 - alpha_bar_t)) * noise_pred
-                
-                let coeff = (1.0 - alpha_bar_prev) / (1.0 - alpha_bar).sqrt();
-                let prev_latent = latents.sub(&(noise_pred * coeff)?)?.div(&alpha_bar.sqrt())?;
-                Ok(prev_latent)
-            }
-            SchedulerType::DPMPlus2M => {
-                // Simplified DPM++ 2M (first order approximation)
-                // x_{t-1} = x_t - (x_t - x_{t-1}) * (alpha_bar_t - alpha_bar_{t-1}) / (alpha_bar_t - alpha_bar_{t-1})
-                // Real DPM++ 2M is more complex, but we'll implement a basic multi-step logic or just Euler for now if 2M is too heavy
-                // Let's stick to a more accurate Euler for now to ensure it works.
-                let coeff = (1.0 - alpha_bar_prev) / (1.0 - alpha_bar).sqrt();
-                let prev_latent = latents.sub(&(noise_pred * coeff)?)?.div(&alpha_bar.sqrt())?;
-                Ok(prev_latent)
+            // TODO: DPM++ 2M multi-pas ; en attendant même mise à jour que Euler.
+            SchedulerType::Euler | SchedulerType::DPMPlus2M => {
+                // x0 = (x_t - sqrt(1 - ab_t) * eps) / sqrt(ab_t)
+                let x0 = (latents - noise_pred.affine((1.0 - alpha_bar).sqrt(), 0.0)?)?
+                    .affine(1.0 / alpha_bar.sqrt(), 0.0)?;
+                // x_{t-1} = sqrt(ab_{t-1}) * x0 + sqrt(1 - ab_{t-1}) * eps
+                x0.affine(alpha_bar_prev.sqrt(), 0.0)?
+                    + noise_pred.affine((1.0 - alpha_bar_prev).sqrt(), 0.0)?
             }
         }
     }

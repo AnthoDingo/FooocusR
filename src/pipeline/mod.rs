@@ -1,39 +1,55 @@
-use candle_core::{Tensor, Device, Result, DType};
-use candle_nn::{Module, VarBuilder};
-use crate::models::unet::UNet;
-use crate::models::clip::CLIP;
-use crate::models::vae::VAE;
-use crate::core::weights::WeightLoader;
-use crate::core::device_manager::DeviceManager;
 use crate::core::config::Config;
+use crate::core::device_manager::DeviceManager;
+use crate::core::weights::WeightLoader;
+use crate::models::clip::CLIP;
+use crate::models::unet::UNet;
+use crate::models::vae::VAE;
+use candle_core::{DType, Device, Tensor};
 
 pub mod scheduler;
 
 use self::scheduler::{Scheduler, SchedulerType};
 
+const HIDDEN_DIM: usize = 1024;
+const LATENT_CHANNELS: usize = 4;
+
 pub struct DiffusionPipeline {
     pub unet: UNet,
     pub clip: CLIP,
     pub vae: VAE,
-    pub scheduler: Scheduler,
+    pub scheduler_type: SchedulerType,
     pub devices: Vec<Device>,
+    pub dtype: DType,
     pub config: Config,
 }
 
 impl DiffusionPipeline {
-    pub fn new(
-        unet_path: &std::path::Path, 
-        clip_path: &std::path::Path, 
-        vae_path: &std::path::Path, 
-        device_indices: Vec<usize>,
-        config: &Config
-    ) -> anyhow::Result<Self> {
-        let devices = device_indices.iter()
-            .map(|&i| DeviceManager::get_device(i))
-            .collect::<Result<Vec<Device>>>()?;
+    /// Charge les modèles depuis `config.models_dir` :
+    /// `unet.safetensors`, `vae.safetensors` et `clip/tokenizer.json`.
+    pub fn from_config(config: &Config) -> anyhow::Result<Self> {
+        let dir = &config.models_dir;
+        Self::new(
+            &dir.join("unet.safetensors"),
+            &dir.join("clip"),
+            &dir.join("vae.safetensors"),
+            config.gpu_ids.clone(),
+            config,
+        )
+    }
 
+    pub fn new(
+        unet_path: &std::path::Path,
+        clip_dir: &std::path::Path,
+        vae_path: &std::path::Path,
+        device_indices: Vec<usize>,
+        config: &Config,
+    ) -> anyhow::Result<Self> {
+        let devices = device_indices
+            .iter()
+            .map(|&i| DeviceManager::get_device(i))
+            .collect::<candle_core::Result<Vec<Device>>>()?;
         if devices.is_empty() {
-            return Err(anyhow::anyhow!("Aucun appareil disponible."));
+            anyhow::bail!("Aucun appareil disponible.");
         }
 
         let dtype = match config.precision.as_str() {
@@ -41,74 +57,59 @@ impl DiffusionPipeline {
             "bf16" => DType::BF16,
             _ => DType::F32,
         };
+        let main = &devices[0];
 
-        // Utiliser le premier appareil pour le CLIP
-        let clip_device = devices[0].clone();
-        let clip_vb = WeightLoader::load_safetensors(clip_path, &clip_device, dtype)?;
-        let clip = CLIP::new(clip_path, &clip_device, dtype).map_err(|e| anyhow::anyhow!(e))?;
+        let clip = CLIP::new(clip_dir, main, dtype, HIDDEN_DIM)?;
 
-        // Utiliser le premier appareil pour le VAE
-        let vae_device = devices[0].clone();
-        let vae_vb = WeightLoader::load_safetensors(vae_path, &vae_device, dtype)?;
-        let vae = VAE::new(vae_vb).map_err(|e| anyhow::anyhow!(e))?;
+        let vae_vb = WeightLoader::load_safetensors(vae_path, main, dtype)?;
+        let vae = VAE::new(vae_vb)?;
 
-        // Distribuer l'UNet sur les appareils disponibles (Pipeline Parallelism)
-        // Pour une implémentation robuste, on pourrait répartir les blocs sur différents GPUs.
-        // Ici, on charge l'UNet sur le premier GPU disponible pour assurer la compatibilité immédiate.
-        let unet_device = devices[0].clone();
-        let unet_vb = WeightLoader::load_safetensors(unet_path, &unet_device, dtype)?;
-        let unet = UNet::new(unet_vb, 4, 1024).map_err(|e| anyhow::anyhow!(e))?;
-
-        let scheduler = Scheduler::new(
-            config.default_steps as usize, 
-            &unet_device, 
-            SchedulerType::Euler
-        );
+        // Un VarBuilder par appareil pour répartir l'UNet (pipeline parallelism).
+        let unet_vbs = devices
+            .iter()
+            .map(|d| WeightLoader::load_safetensors(unet_path, d, dtype))
+            .collect::<candle_core::Result<Vec<_>>>()?;
+        let unet = UNet::new(&unet_vbs, LATENT_CHANNELS, HIDDEN_DIM)?;
 
         Ok(Self {
             unet,
             clip,
             vae,
-            scheduler,
+            scheduler_type: SchedulerType::Euler,
             devices,
+            dtype,
             config: config.clone(),
         })
     }
 
-    pub fn generate(&self, prompt: &str, steps: Option<u32>, cfg: Option<f32>) -> Result<Tensor> {
-        let steps = steps.unwrap_or(self.config.default_steps);
-        let cfg_scale = cfg.unwrap_or(self.config.default_cfg_scale);
-        
-        println!("Starting pipeline on {} devices, steps: {}, cfg: {}", self.devices.len(), steps, cfg_scale);
-        
-        let prompt_embeddings = self.clip.encode(prompt)?;
-        
-        // Handle clip_skip: For real clip_skip we'd slice the embeddings. 
-        // For now, we assume the embeddings are already prepared or handled by the CLIP module.
-        let final_embeddings = prompt_embeddings;
+    pub fn generate(&self, prompt: &str, steps: Option<u32>, cfg: Option<f32>) -> anyhow::Result<Tensor> {
+        let steps = steps.unwrap_or(self.config.default_steps).max(1);
+        let cfg_scale = cfg.unwrap_or(self.config.default_cfg_scale) as f64;
+        let device = &self.devices[0];
 
-        let latent_shape = (1, 4, 64, 64);
-        // Initialize latents on the first GPU
-        let mut latents = Tensor::randn(0f32, 1f32, latent_shape, &self.devices[0])?;
-        
-        for i in (0..steps).rev() {
-            let timestep = Tensor::new(i as f32, &self.devices[0])?;
-            
-            // Predict noise for the unconditioned prompt (empty string)
-            let uncond_embeddings = self.clip.encode("").?;
-            let uncond_noise_pred = self.unet.forward(&latents, &timestep, &uncond_embeddings)?;
-            
-            // Predict noise for the conditioned prompt
-            let cond_noise_pred = self.unet.forward(&latents, &timestep, &final_embeddings)?;
-            
-            // Apply Classifier-Free Guidance
-            // noise_pred = uncond_noise_pred + cfg_scale * (cond_noise_pred - uncond_noise_pred)
-            let noise_pred = (uncond_noise_pred + (cond_noise_pred - uncond_noise_pred)? * cfg_scale)?;
-            
-            latents = self.scheduler.step(&latents, &noise_pred, i as usize)?;
+        println!("Starting pipeline on {} devices, steps: {}, cfg: {}", self.devices.len(), steps, cfg_scale);
+
+        // Le scheduler dépend du nombre d'étapes de la requête.
+        let scheduler = Scheduler::new(steps as usize, self.scheduler_type);
+
+        let cond_embeddings = self.clip.encode(prompt)?;
+        let uncond_embeddings = self.clip.encode("")?;
+
+        let latent_shape = (1, LATENT_CHANNELS, 64, 64);
+        let mut latents = Tensor::randn(0f32, 1f32, latent_shape, device)?.to_dtype(self.dtype)?;
+
+        for i in (0..steps as usize).rev() {
+            let timestep = Tensor::new(&[i as f32], device)?;
+
+            let uncond_noise = self.unet.forward(&latents, &timestep, &uncond_embeddings)?;
+            let cond_noise = self.unet.forward(&latents, &timestep, &cond_embeddings)?;
+
+            // Classifier-Free Guidance : uncond + cfg * (cond - uncond)
+            let noise_pred = (&uncond_noise + (&cond_noise - &uncond_noise)?.affine(cfg_scale, 0.0)?)?;
+
+            latents = scheduler.step(&latents, &noise_pred, i)?;
         }
-        
-        let final_image = self.vae.decode(&latents)?;
-        Ok(final_image)
+
+        Ok(self.vae.decode(&latents)?)
     }
 }

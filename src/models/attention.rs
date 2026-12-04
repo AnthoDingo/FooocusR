@@ -1,11 +1,11 @@
-use candle_core::{Tensor, Result};
-use candle_nn::{Module, VarBuilder, linear};
+use candle_core::{Result, Tensor, D};
+use candle_nn::{Linear, Module, VarBuilder};
 
 pub struct AttentionBlock {
-    pub q_proj: candle_nn::Linear,
-    pub k_proj: candle_nn::Linear,
-    pub v_proj: candle_nn::Linear,
-    pub out_proj: candle_nn::Linear,
+    pub q_proj: Linear,
+    pub k_proj: Linear,
+    pub v_proj: Linear,
+    pub out_proj: Linear,
     pub num_heads: usize,
     pub head_dim: usize,
 }
@@ -13,53 +13,40 @@ pub struct AttentionBlock {
 impl AttentionBlock {
     pub fn new(dim: usize, num_heads: usize, vb: VarBuilder) -> Result<Self> {
         let head_dim = dim / num_heads;
-        
-        let q_proj = candle_nn::linear(dim, dim, vb.pp("q_proj"))?;
-        let k_proj = candle_nn::linear(dim, dim, vb.pp("k_proj"))?;
-        let v_proj = candle_nn::linear(dim, dim, vb.pp("v_proj"))?;
-        let out_proj = candle_nn::linear(dim, dim, vb.pp("out_proj"))?;
-
         Ok(Self {
-            q_proj,
-            k_proj,
-            v_proj,
-            out_proj,
+            q_proj: candle_nn::linear(dim, dim, vb.pp("q_proj"))?,
+            k_proj: candle_nn::linear(dim, dim, vb.pp("k_proj"))?,
+            v_proj: candle_nn::linear(dim, dim, vb.pp("v_proj"))?,
+            out_proj: candle_nn::linear(dim, dim, vb.pp("out_proj"))?,
             num_heads,
             head_dim,
         })
     }
 
-    /// Calcule l'attention entre les Query et les Key/Value.
+    /// x : [B, C, H, W] (carte de features) ou [B, Seq, Dim].
+    /// context : Option<[B, Seq, Dim]> pour la cross-attention.
     pub fn forward(&self, x: &Tensor, context: Option<&Tensor>) -> Result<Tensor> {
-        // x : [Batch, Seq_Len, Dim]
-        // context : Option<[Batch, Seq_Len, Dim]> (pour la Cross-Attention)
-        
-        let q = self.q_proj.forward(x)?;
-        
-        let (k, v) = match context {
-            Some(ctx) => {
-                // Cross-Attention : Keys et Values viennent du contexte (CLIP)
-                let k = self.k_proj.forward(ctx)?;
-                let v = self.v_proj.forward(ctx)?;
-                (k, v)
-            },
-            None => {
-                // Self-Attention : Keys et Values viennent de l'entrée x
-                let k = self.k_proj.forward(x)?;
-                let v = self.v_proj.forward(x)?;
-                (k, v)
-            }
+        let spatial = x.dims4().ok();
+        let seq = match spatial {
+            // [B, C, H, W] -> [B, H*W, C]
+            Some((b, c, h, w)) => x.reshape((b, c, h * w))?.transpose(1, 2)?.contiguous()?,
+            None => x.clone(),
         };
 
-        // Scaled Dot-Product Attention
+        let q = self.q_proj.forward(&seq)?;
+        let kv_src = context.unwrap_or(&seq);
+        let k = self.k_proj.forward(kv_src)?;
+        let v = self.v_proj.forward(kv_src)?;
+
         // Attention(Q, K, V) = softmax(QK^T / sqrt(d_k))V
         let scale = (self.head_dim as f64).sqrt();
-        
-        // Use memory efficient attention if possible (simulated here for now, but structure for Flash Attention integration)
-        let scores = (q.matmul(&k.transpose(1, 2)?)? / scale)?;
-        let attn = candle_nn::ops::softmax(&scores, candle_core::D_1)?;
-        let out = attn.matmul(&v)?;
-        
-        self.out_proj.forward(&out)
+        let scores = (q.matmul(&k.t()?.contiguous()?)? / scale)?;
+        let attn = candle_nn::ops::softmax(&scores, D::Minus1)?;
+        let out = self.out_proj.forward(&attn.matmul(&v)?)?;
+
+        match spatial {
+            Some((b, c, h, w)) => out.transpose(1, 2)?.contiguous()?.reshape((b, c, h, w)),
+            None => Ok(out),
+        }
     }
 }

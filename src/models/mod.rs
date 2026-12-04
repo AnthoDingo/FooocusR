@@ -7,7 +7,6 @@ pub mod downsampling;
 pub mod upsampling;
 pub mod time_embedding;
 pub mod conv_block;
-pub mod device_manager;
 pub mod traits;
 
 pub struct ModelContext {

@@ -1,5 +1,5 @@
-use candle_core::{Tensor, Result};
-use candle_nn::{Module, VarBuilder, Conv2d, GroupNorm};
+use candle_core::{Result, Tensor};
+use candle_nn::{Conv2d, Conv2dConfig, GroupNorm, Module, VarBuilder};
 
 pub struct ConvBlock {
     pub conv: Conv2d,
@@ -9,12 +9,10 @@ pub struct ConvBlock {
 
 impl ConvBlock {
     pub fn new(in_channels: usize, out_channels: usize, kernel_size: usize, groups: usize, vb: VarBuilder) -> Result<Self> {
-        let conv = candle_nn::conv2d(in_channels, out_channels, kernel_size, Default::default(), vb.pp("conv"))?;
-        let norm = GroupNorm::new(groups, out_channels, 1e-1, vb.pp("norm"))?;
-        
+        let cfg = Conv2dConfig { padding: kernel_size / 2, ..Default::default() };
         Ok(Self {
-            conv,
-            norm,
+            conv: candle_nn::conv2d(in_channels, out_channels, kernel_size, cfg, vb.pp("conv"))?,
+            norm: candle_nn::group_norm(groups, out_channels, 1e-5, vb.pp("norm"))?,
             activation: candle_nn::Activation::Relu,
         })
     }
@@ -22,6 +20,6 @@ impl ConvBlock {
     pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
         let h = self.conv.forward(x)?;
         let h = self.norm.forward(&h)?;
-        Ok(self.activation.forward(&h)?)
+        self.activation.forward(&h)
     }
 }

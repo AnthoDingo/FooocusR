@@ -4,34 +4,28 @@ use std::sync::Arc;
 
 mod api;
 mod core;
+mod models;
 mod pipeline;
+mod utils;
 mod web_ui;
 
-use crate::core::config::Config;
+use crate::core::config_loader::load_or_create_config;
 use crate::pipeline::DiffusionPipeline;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Le prompt pour la génération d'image
+    /// Dossier des modèles (unet.safetensors, vae.safetensors, clip/tokenizer.json)
     #[arg(short, long)]
-    prompt: String,
+    models_dir: Option<PathBuf>,
 
-    /// Chemin vers le modèle de base (ex: sd_v1_5.safetensors)
-    #[arg(short, long, default_value = "models/sd_v1_5.safetensors")]
-    model_path: PathBuf,
+    /// Nombre d'étapes de diffusion par défaut
+    #[arg(short, long)]
+    steps: Option<u32>,
 
-    /// Chemin de sortie pour l'image générée
-    #[arg(short, long, default_value = "output/result.png")]
-    output: PathBuf,
-
-    /// Nombre d'étapes de diffusion
-    #[arg(short, long, default_value_t = 20)]
-    steps: u32,
-
-    /// Force de guidage (CFG Scale)
-    #[arg(short, long, default_value_t = 7.5)]
-    cfg: f32,
+    /// Force de guidage par défaut (CFG Scale)
+    #[arg(short, long)]
+    cfg: Option<f32>,
 
     /// Disable the web UI
     #[arg(short, long, default_value_t = false)]
@@ -63,41 +57,47 @@ async fn main() -> anyhow::Result<()> {
     env_logger::init();
     let args = Args::parse();
 
-    println!("--- Fooocus Rust Engine ---");
-    println!("Prompt: {}", args.prompt);
-    println!("Model: {:?}", args.model_path);
-    println!("Steps: {}", args.steps);
-    println!("CFG: {}", args.cfg);
-    println!("Disable UI: {}", args.disable_ui);
-
-    // Placeholder: Initialize config and pipeline
-    let config = Config::default();
-    let pipeline = Arc::new(DiffusionPipeline::new(config));
-
-    // Start API Server (always runs)
-    let api_pipeline = Arc::clone(&pipeline);
-    let api_config = config.clone();
-    let api_handle = tokio::spawn(async move {
-        api::start_server(api_pipeline, api_config).await;
-    });
-
-    // Start Web UI conditionally
-    if !args.disable_ui {
-        let ui_pipeline = Arc::clone(&pipeline);
-        let ui_config = config.clone();
-        let ui_handle = tokio::spawn(async move {
-            web_ui::start_web_server(ui_pipeline, ui_config).await;
-        });
-        
-        // Wait for UI handle if needed, or just let it run
-        let _ = ui_handle;
+    // Configuration : fichier config.json, surchargée par la ligne de commande.
+    let mut config = load_or_create_config()?;
+    if let Some(dir) = args.models_dir {
+        config.models_dir = dir;
     }
+    if let Some(steps) = args.steps {
+        config.default_steps = steps;
+    }
+    if let Some(cfg) = args.cfg {
+        config.default_cfg_scale = cfg;
+    }
+    config.disable_ui |= args.disable_ui;
+    config.enable_swagger |= args.enable_swagger;
+    config.api_addr = args.api_addr;
+    config.api_port = args.api_port;
+    config.ui_addr = args.ui_addr;
+    config.ui_port = args.ui_port;
 
-    // Keep main thread alive or run the engine
+    println!("--- Fooocus Rust Engine ---");
+    println!("Models: {:?}", config.models_dir);
+    println!("Steps: {}", config.default_steps);
+    println!("CFG: {}", config.default_cfg_scale);
+    println!("Disable UI: {}", config.disable_ui);
+
+    let pipeline = Arc::new(DiffusionPipeline::from_config(&config)?);
+
+    // Serveur API (toujours actif)
+    let api = tokio::spawn(api::start_server(Arc::clone(&pipeline), config.clone()));
+
+    // Web UI optionnelle
+    let ui = if !config.disable_ui {
+        Some(tokio::spawn(web_ui::start_web_server(Arc::clone(&pipeline), config.clone())))
+    } else {
+        None
+    };
+
     println!("\n[Status] Engine is running...");
-    
-    // Wait for the API server to finish (it runs indefinitely)
-    let _ = api_handle.await;
 
+    api.await??;
+    if let Some(ui) = ui {
+        ui.await??;
+    }
     Ok(())
 }

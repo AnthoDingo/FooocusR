@@ -61,8 +61,8 @@ components:
           items:
             $ref: '#/components/schemas/ImageData'
         created:
-          type: string
-          description: Timestamp of creation.
+          type: integer
+          description: Unix timestamp (seconds) of creation.
       required:
         - data
         - created
