@@ -1,20 +1,8 @@
-pub mod unet;
 pub mod clip;
-pub mod vae;
 pub mod sd;
-pub mod attention;
-pub mod mid_block;
-pub mod downsampling;
-pub mod upsampling;
-pub mod time_embedding;
-pub mod conv_block;
-pub mod traits;
+pub mod unet;
+pub mod vae;
 
-pub struct ModelContext {
-    pub unet: unet::UNet,
-    pub clip: clip::CLIP,
-    pub vae: vae::VAE,
-}
 
 /// Tests avec de vrais poids SD 1.5 : `FOOOCUSR_TEST_WEIGHTS=<dir> cargo test -- --ignored`
 /// (`<dir>` contient `vae.safetensors` et `clip/{model.safetensors,tokenizer.json}`).

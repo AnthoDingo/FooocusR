@@ -17,9 +17,14 @@ impl SdVersion {
     }
 
     pub fn sd_config(self) -> StableDiffusionConfig {
+        self.sd_config_sized(None, None)
+    }
+
+    /// Configuration pour une résolution donnée (multiple de 8 obligatoire).
+    pub fn sd_config_sized(self, height: Option<usize>, width: Option<usize>) -> StableDiffusionConfig {
         match self {
-            Self::V1_5 => StableDiffusionConfig::v1_5(None, None, None),
-            Self::V2_1 => StableDiffusionConfig::v2_1(None, None, None),
+            Self::V1_5 => StableDiffusionConfig::v1_5(None, height, width),
+            Self::V2_1 => StableDiffusionConfig::v2_1(None, height, width),
         }
     }
 
