@@ -26,12 +26,12 @@ jobs:
             os: windows-2022
             cuda: "12.4.1"
             features: "--features cuda"
-            artifact: fooocusr-windows-x64-cuda12.4
+            artifact: fooocusr-windows-x64-cuda12
           - variant: cuda
             os: windows-latest
             cuda: "13.5.0"
             features: "--features cuda"
-            artifact: fooocusr-windows-x64-cuda13.5
+            artifact: fooocusr-windows-x64-cuda13
 
     env:
       # Pas de GPU sur le runner : bindgen_cuda (build de candle-kernels) ne peut pas
@@ -130,4 +130,14 @@ jobs:
         name: FooocusR ${{ steps.tag.outputs.tag }}
         prerelease: true
         generate_release_notes: true
-        files: dist/*.zip
+
+    # Envoi séquentiel et vérifié des zips (l'envoi parallèle de l'action a perdu des fichiers)
+    - name: Upload release assets
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        ls -la dist
+        gh release upload "${{ steps.tag.outputs.tag }}" dist/*.zip --clobber --repo "${{ github.repository }}"
+        count=$(gh release view "${{ steps.tag.outputs.tag }}" --repo "${{ github.repository }}" --json assets --jq '.assets | length')
+        echo "Assets attachés : $count"
+        test "$count" -eq "$(ls dist/*.zip | wc -l)"
