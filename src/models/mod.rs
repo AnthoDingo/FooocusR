@@ -47,3 +47,45 @@ mod weight_tests {
         Ok(())
     }
 }
+
+/// Tests SDXL : `FOOOCUSR_TEST_WEIGHTS_XL=<dir> cargo test --release -- --ignored`
+/// (`<dir>` contient `clip/`, `clip2/`, `vae.safetensors`).
+#[cfg(test)]
+mod xl_weight_tests {
+    use super::{clip::CLIP, sd::SdVersion, vae::VAE};
+    use candle_core::{DType, Device, Tensor};
+    use std::path::PathBuf;
+
+    fn dir() -> PathBuf {
+        PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS_XL").expect("FOOOCUSR_TEST_WEIGHTS_XL non défini"))
+    }
+
+    #[test]
+    #[ignore]
+    fn sdxl_clip_concatenates_both_encoders() -> anyhow::Result<()> {
+        let clip = CLIP::new(&dir().join("clip"), SdVersion::Xl, &Device::Cpu, DType::F32)?;
+        let a = clip.encode("a photo of a cat")?;
+        assert_eq!(a.dims(), &[1, 77, 2048]);
+        let b = clip.encode("a painting of a mountain")?;
+        let diff = (a - b)?.abs()?.mean_all()?.to_scalar::<f32>()?;
+        assert!(diff.is_finite() && diff > 1e-3);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn sdxl_vae_decodes_without_nan() -> anyhow::Result<()> {
+        let dev = Device::Cpu;
+        // dtype f16 demandé : le VAE SDXL doit quand même tourner en f32.
+        let vae = VAE::new(&dir().join("vae.safetensors"), SdVersion::Xl, &dev, DType::F16)?;
+        let row = Tensor::arange(0f32, 64., &dev)?.affine(2. / 63., -1.)?;
+        let img = row.reshape((1, 1, 1, 64))?.broadcast_as((1, 3, 64, 64))?.contiguous()?;
+        let z = vae.encode(&img)?;
+        assert_eq!(z.dims(), &[1, 4, 8, 8]);
+        assert!(z.sum_all()?.to_scalar::<f32>()?.is_finite());
+        let out = vae.decode(&z.to_dtype(DType::F16)?)?;
+        let err = (out.to_dtype(DType::F32)? - ((img + 1.)? * 127.5)?)?.abs()?.mean_all()?.to_scalar::<f32>()?;
+        assert!(err < 20., "erreur moyenne de reconstruction trop élevée: {}", err);
+        Ok(())
+    }
+}

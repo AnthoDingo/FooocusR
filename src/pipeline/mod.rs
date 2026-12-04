@@ -20,7 +20,8 @@ pub struct DiffusionPipeline {
 
 impl DiffusionPipeline {
     /// Charge les modèles depuis `config.models_dir` :
-    /// `unet.safetensors`, `vae.safetensors` et `clip/{tokenizer.json,model.safetensors}`.
+    /// `unet.safetensors`, `vae.safetensors` et `clip/{tokenizer.json,model.safetensors}`
+    /// (+ `clip2/{tokenizer.json,model.safetensors}` pour SDXL).
     pub fn from_config(config: &Config) -> anyhow::Result<Self> {
         let dir = &config.models_dir;
         Self::new(
@@ -57,11 +58,18 @@ impl DiffusionPipeline {
         Ok(Self { unet, clip, vae, version, device, dtype, config: config.clone() })
     }
 
+    /// Résolution (largeur, hauteur) ; 0 dans la config = résolution native de la version.
+    pub fn resolution(&self) -> (usize, usize) {
+        let native = self.version.default_resolution();
+        let pick = |v: u32| if v == 0 { native } else { v as usize };
+        (pick(self.config.default_width), pick(self.config.default_height))
+    }
+
     /// Génère une image ; renvoie un tenseur u8 [1, 3, H, W].
     pub fn generate(&self, prompt: &str, steps: Option<u32>, cfg: Option<f32>) -> anyhow::Result<Tensor> {
         let steps = steps.unwrap_or(self.config.default_steps).max(1) as usize;
         let cfg_scale = cfg.unwrap_or(self.config.default_cfg_scale) as f64;
-        let (w, h) = (self.config.default_width as usize, self.config.default_height as usize);
+        let (w, h) = self.resolution();
         anyhow::ensure!(
             w % 64 == 0 && h % 64 == 0 && w > 0 && h > 0,
             "width/height doivent être des multiples de 64 ({}x{})",
@@ -104,7 +112,8 @@ impl DiffusionPipeline {
     }
 }
 
-/// `FOOOCUSR_TEST_WEIGHTS=<dir> cargo test --release -- --ignored` (poids SD 1.5 complets).
+/// `FOOOCUSR_TEST_WEIGHTS=<dir> cargo test --release -- --ignored` (poids SD 1.5 complets),
+/// `FOOOCUSR_TEST_WEIGHTS_XL=<dir>` pour SDXL (clip/, clip2/, unet.safetensors, vae.safetensors).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +133,26 @@ mod tests {
         let img = pipeline.generate("a red apple on a wooden table, photo", Some(15), Some(7.5))?;
         assert_eq!(img.dims(), &[1, 3, 512, 512]);
         std::fs::write(dir.join("e2e.png"), crate::utils::tensor_to_png(&img)?)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn generates_an_sdxl_image() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS_XL")?);
+        let config = Config {
+            models_dir: dir.clone(),
+            // f16 : en f32 le UNet SDXL (~10 Go) + encoders dépassent 15 Go de RAM.
+            precision: "f16".into(),
+            sd_version: "xl".into(),
+            default_width: 512,
+            default_height: 512,
+            ..Config::default()
+        };
+        let pipeline = DiffusionPipeline::from_config(&config)?;
+        let img = pipeline.generate("a red apple on a wooden table, photo", Some(3), Some(7.0))?;
+        assert_eq!(img.dims(), &[1, 3, 512, 512]);
+        std::fs::write(dir.join("e2e_xl.png"), crate::utils::tensor_to_png(&img)?)?;
         Ok(())
     }
 }
