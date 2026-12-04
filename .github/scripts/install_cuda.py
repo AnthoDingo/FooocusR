@@ -19,9 +19,9 @@ import tarfile
 BASE = "https://developer.download.nvidia.com/compute/cuda/redist/"
 
 # Paquets nécessaires à candle (kernels nvcc + cudarc : driver, nvrtc, cublas, curand).
-# cuda_cccl fournit libcu++ (nv/target), inclus par cuda_fp16.h.
+# cuda_cccl (12.x) / cccl (13.x) fournit libcu++ (nv/target), inclus par cuda_fp16.h.
 # cuda_crt et libnvvm ne sont des paquets séparés qu'à partir de CUDA 13.
-PACKAGES = ["cuda_nvcc", "cuda_cccl", "cuda_cudart", "cuda_nvrtc", "libcublas", "libcurand", "cuda_crt", "libnvvm"]
+PACKAGES = ["cuda_nvcc", "cuda_cccl", "cccl", "cuda_cudart", "cuda_nvrtc", "libcublas", "libcurand", "cuda_crt", "libnvvm"]
 
 
 def fetch(url, dest):
