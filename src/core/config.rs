@@ -22,15 +22,17 @@ pub struct Config {
     pub default_seed: Option<u64>,
     pub clip_skip: u32,
     pub precision: String, // "f16", "bf16", "f32"
-    /// Version Stable Diffusion des poids CLIP/VAE : "v1.5" ou "v2.1"
+    /// Version Stable Diffusion des poids : "v1.5", "v2.1", "xl" (SDXL 1.0) ou "xl_turbo"
     #[serde(default = "default_sd_version")]
     pub sd_version: String,
     /// Échantillonneur par défaut : "euler_a" (défaut) ou "ddim"
     #[serde(default = "default_scheduler")]
     pub scheduler: String,
 
-    // Resolution Defaults
+    // Resolution Defaults (0 = résolution native de la version : 512 v1.5/xl_turbo, 768 v2.1, 1024 xl)
+    #[serde(default)]
     pub default_width: u32,
+    #[serde(default)]
     pub default_height: u32,
 
     // Server Settings
@@ -75,8 +77,8 @@ impl Default for Config {
             precision: "f16".to_string(),
             sd_version: default_sd_version(),
             scheduler: default_scheduler(),
-            default_width: 512,
-            default_height: 512,
+            default_width: 0,
+            default_height: 0,
             api_addr: "0.0.0.0".to_string(),
             api_port: 8080,
             ui_addr: "0.0.0.0".to_string(),

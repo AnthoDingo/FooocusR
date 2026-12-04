@@ -45,9 +45,10 @@ pub const MAX_SIDE: u32 = 2048;
 pub const MAX_N: u32 = 4;
 
 /// Valide `size` ; `None` => valeurs par défaut de la config.
-pub fn parse_size(size: Option<&SizeParam>, config: &Config) -> Result<(u32, u32), String> {
+/// `default` : résolution utilisée quand `size` est absent.
+pub fn parse_size(size: Option<&SizeParam>, default: (u32, u32)) -> Result<(u32, u32), String> {
     let (w, h) = match size {
-        None => (config.default_width, config.default_height),
+        None => default,
         Some(SizeParam::Array(v)) if v.len() == 2 => (v[0], v[1]),
         Some(SizeParam::Array(v)) => return Err(format!("size must be [width, height], got {} values", v.len())),
         Some(SizeParam::Text(t)) => {
@@ -148,7 +149,10 @@ pub async fn handle_generation(
     if !(1..=MAX_N).contains(&n) {
         return Err(bad(format!("n must be between 1 and {}, got {}", MAX_N, n)));
     }
-    let (width, height) = parse_size(payload.size.as_ref(), &pipeline.config).map_err(bad)?;
+    let (width, height) = parse_size(payload.size.as_ref(), {
+        let (w, h) = pipeline.resolution();
+        (w as u32, h as u32)
+    }).map_err(bad)?;
     let base_seed = pipeline.resolve_seed(payload.seed);
 
     let style_names = crate::styles::requested_styles(payload.style.as_deref(), payload.styles.as_deref());
@@ -227,14 +231,14 @@ mod tests {
 
     #[test]
     fn size_parsing_and_validation() {
-        let c = Config::default();
-        assert_eq!(parse_size(None, &c), Ok((512, 512)));
-        assert_eq!(parse_size(Some(&SizeParam::Array(vec![768, 512])), &c), Ok((768, 512)));
-        assert_eq!(parse_size(Some(&SizeParam::Text("1024x640".into())), &c), Ok((1024, 640)));
-        assert!(parse_size(Some(&SizeParam::Array(vec![500, 512])), &c).is_err());
-        assert!(parse_size(Some(&SizeParam::Array(vec![512])), &c).is_err());
-        assert!(parse_size(Some(&SizeParam::Array(vec![4096, 512])), &c).is_err());
-        assert!(parse_size(Some(&SizeParam::Text("big".into())), &c).is_err());
+        let c = (512, 512);
+        assert_eq!(parse_size(None, c), Ok((512, 512)));
+        assert_eq!(parse_size(Some(&SizeParam::Array(vec![768, 512])), c), Ok((768, 512)));
+        assert_eq!(parse_size(Some(&SizeParam::Text("1024x640".into())), c), Ok((1024, 640)));
+        assert!(parse_size(Some(&SizeParam::Array(vec![500, 512])), c).is_err());
+        assert!(parse_size(Some(&SizeParam::Array(vec![512])), c).is_err());
+        assert!(parse_size(Some(&SizeParam::Array(vec![4096, 512])), c).is_err());
+        assert!(parse_size(Some(&SizeParam::Text("big".into())), c).is_err());
     }
 
     #[test]
