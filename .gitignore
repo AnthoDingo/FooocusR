@@ -1,0 +1,35 @@
+# Compiled binaries
+/target/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# IDEs and Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Environment and secrets
+.env
+.env.*
+! .env.example
+
+# Build artifacts and logs
+*.log
+build/
+dist/
+out/
+
+# OS files
+Thumbs.db
+desktop.ini
+
+# Dependency directories (if any)
+node_modules/
+.venv/
+venv/
+.tox/
+.cache/

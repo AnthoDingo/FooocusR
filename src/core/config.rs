@@ -1,0 +1,61 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub enum DeviceType {
+    Cpu,
+    Cuda,
+    Apple,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Config {
+    // Hardware & Paths
+    pub device_type: DeviceType,
+    pub gpu_ids: Vec<usize>,
+    pub models_dir: PathBuf,
+    pub output_dir: PathBuf,
+
+    // Generation Parameters
+    pub default_steps: u32,
+    pub default_cfg_scale: f32,
+    pub default_seed: Option<u64>,
+    pub clip_skip: u32,
+    pub precision: String, // "f16", "bf16", "f32"
+
+    // Resolution Defaults
+    pub default_width: u32,
+    pub default_height: u32,
+
+    // Server Settings
+    pub api_addr: String,
+    pub api_port: u16,
+    pub ui_addr: String,
+    pub ui_port: u16,
+
+    // UI Settings
+    pub disable_ui: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            device_type: DeviceType::Cpu,
+            gpu_ids: vec![0],
+            models_dir: PathBuf::from("models"),
+            output_dir: PathBuf::from("outputs"),
+            default_steps: 20,
+            default_cfg_scale: 7.5,
+            default_seed: None,
+            clip_skip: 1,
+            precision: "f16".to_string(),
+            default_width: 1024,
+            default_height: 1024,
+            api_addr: "0.0.0.0".to_string(),
+            api_port: 8080,
+            ui_addr: "0.0.0.0".to_string(),
+            ui_port: 7860,
+            disable_ui: false,
+        }
+    }
+}
