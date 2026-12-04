@@ -590,6 +590,8 @@ dependencies = [
  "half",
  "image",
  "log",
+ "rand",
+ "rand_distr",
  "serde",
  "serde_json",
  "tokenizers",

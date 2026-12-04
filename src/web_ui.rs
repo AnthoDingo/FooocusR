@@ -28,19 +28,65 @@ async fn handler() -> Html<&'static str> {
 <head><title>Fooocus Rust</title></head>
 <body>
     <h1>Fooocus Rust Web UI</h1>
-    <input type="text" id="prompt" placeholder="Enter prompt">
-    <button onclick="generate()">Generate</button>
+    <div><textarea id="prompt" rows="3" cols="60" placeholder="Enter prompt"></textarea></div>
+    <div><textarea id="negative_prompt" rows="2" cols="60" placeholder="Negative prompt (optional)"></textarea></div>
+    <div>
+        <label>Width <input type="number" id="width" value="512" step="64" min="64" max="2048"></label>
+        <label>Height <input type="number" id="height" value="512" step="64" min="64" max="2048"></label>
+        <label>Images <input type="number" id="n" value="1" min="1" max="4"></label>
+        <label>Seed <input type="number" id="seed" placeholder="random" min="0"></label>
+    </div>
+    <button id="go" onclick="generate()">Generate</button>
     <pre id="result"></pre>
+    <div id="images"></div>
     <script>
         async function generate() {
-            const prompt = document.getElementById('prompt').value;
-            const response = await fetch('/api/generate', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({prompt})
-            });
-            const text = await response.text();
-            document.getElementById('result').textContent = text;
+            const val = id => document.getElementById(id).value;
+            const body = {
+                prompt: val('prompt'),
+                negative_prompt: val('negative_prompt'),
+                size: [parseInt(val('width')), parseInt(val('height'))],
+                n: parseInt(val('n')),
+            };
+            // Graine en texte pour ne pas perdre de précision au-delà de 2^53.
+            const seedText = val('seed').trim();
+            const result = document.getElementById('result');
+            const images = document.getElementById('images');
+            const btn = document.getElementById('go');
+            let json = JSON.stringify(body);
+            if (seedText !== '') {
+                if (!/^\d+$/.test(seedText)) { result.textContent = 'Invalid seed'; return; }
+                json = json.slice(0, -1) + ',"seed":' + seedText + '}';
+            }
+            result.textContent = 'Generating...';
+            images.innerHTML = '';
+            btn.disabled = true;
+            try {
+                const response = await fetch('/api/generate', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: json
+                });
+                const text = await response.text();
+                if (!response.ok) { result.textContent = 'Error ' + response.status + ': ' + text; return; }
+                // Extrait les graines sous forme de texte (u64 > 2^53 non représentable en JS).
+                const seeds = [...text.matchAll(/"seed":(\d+)/g)].map(m => m[1]);
+                const data = JSON.parse(text).data;
+                result.textContent = '';
+                data.forEach((img, i) => {
+                    const fig = document.createElement('figure');
+                    const el = document.createElement('img');
+                    el.src = 'data:image/png;base64,' + img.b64_json;
+                    const cap = document.createElement('figcaption');
+                    cap.textContent = 'seed ' + seeds[i];
+                    fig.append(el, cap);
+                    images.append(fig);
+                });
+            } catch (e) {
+                result.textContent = 'Request failed: ' + e;
+            } finally {
+                btn.disabled = false;
+            }
         }
     </script>
 </body>

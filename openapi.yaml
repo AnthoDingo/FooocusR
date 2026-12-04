@@ -23,6 +23,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenerationResponse'
+        '400':
+          description: Invalid request (unknown style, invalid size or n).
+          content:
+            text/plain:
+              schema:
+                type: string
         '500':
           description: Internal server error
 components:
@@ -33,18 +39,43 @@ components:
         prompt:
           type: string
           description: The text prompt for image generation.
+        negative_prompt:
+          type: string
+          description: What to avoid in the image (used for the unconditional guidance embedding). Defaults to empty.
         style:
           type: string
           enum: [general, realistic, anime]
           description: The artistic style for the generation.
         n:
           type: integer
-          description: Number of images to generate.
+          minimum: 1
+          maximum: 4
+          default: 1
+          description: Number of images to generate. Image i uses seed + i.
         size:
-          type: array
-          items:
-            type: integer
-          description: Target resolution [width, height].
+          oneOf:
+            - type: array
+              items:
+                type: integer
+                minimum: 64
+                maximum: 2048
+                multipleOf: 64
+              minItems: 2
+              maxItems: 2
+              example: [512, 512]
+            - type: string
+              pattern: '^[0-9]+[xX][0-9]+$'
+              example: 512x512
+          description: >
+            Target resolution as [width, height] or OpenAI-style "WxH".
+            Both sides must be multiples of 64 and at most 2048. Defaults to the server config.
+        seed:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >
+            Seed (u64) for the initial noise; same seed and parameters give the same image.
+            Defaults to the server's default_seed, otherwise random.
         cfg:
           type: number
           description: Classifier-Free Guidance scale.
@@ -75,3 +106,7 @@ components:
         revised_prompt:
           type: string
           description: The prompt used for generation (may differ from input).
+        seed:
+          type: integer
+          format: int64
+          description: Seed used for this image; pass it back to reproduce it.

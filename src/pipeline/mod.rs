@@ -5,8 +5,31 @@ use crate::models::sd::SdVersion;
 use crate::models::unet::UNet;
 use crate::models::vae::VAE;
 use candle_core::{DType, Device, Tensor, D};
+use rand::SeedableRng;
+use rand_distr::Distribution;
 
 const LATENT_CHANNELS: usize = 4;
+
+/// Paramètres d'une génération (une image). Les champs `None` prennent les valeurs de `Config`.
+#[derive(Debug, Clone, Default)]
+pub struct GenerationParams {
+    pub prompt: String,
+    pub negative_prompt: String,
+    pub steps: Option<u32>,
+    pub cfg: Option<f32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Graine du bruit initial ; `None` => `config.default_seed`, sinon aléatoire.
+    pub seed: Option<u64>,
+}
+
+/// Bruit gaussien N(0,1) reproductible (candle 0.3 ne permet pas de fixer la graine de `randn`).
+pub fn seeded_noise(seed: u64, shape: (usize, usize, usize, usize), device: &Device) -> anyhow::Result<Tensor> {
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let len = shape.0 * shape.1 * shape.2 * shape.3;
+    let data: Vec<f32> = (0..len).map(|_| rand_distr::StandardNormal.sample(&mut rng)).collect();
+    Ok(Tensor::from_vec(data, shape, device)?)
+}
 
 pub struct DiffusionPipeline {
     pub unet: UNet,
@@ -57,11 +80,18 @@ impl DiffusionPipeline {
         Ok(Self { unet, clip, vae, version, device, dtype, config: config.clone() })
     }
 
-    /// Génère une image ; renvoie un tenseur u8 [1, 3, H, W].
-    pub fn generate(&self, prompt: &str, steps: Option<u32>, cfg: Option<f32>) -> anyhow::Result<Tensor> {
-        let steps = steps.unwrap_or(self.config.default_steps).max(1) as usize;
-        let cfg_scale = cfg.unwrap_or(self.config.default_cfg_scale) as f64;
-        let (w, h) = (self.config.default_width as usize, self.config.default_height as usize);
+    /// Graine effective : explicite, sinon `config.default_seed`, sinon aléatoire.
+    pub fn resolve_seed(&self, seed: Option<u64>) -> u64 {
+        seed.or(self.config.default_seed).unwrap_or_else(rand::random)
+    }
+
+    /// Génère une image ; renvoie (tenseur u8 [1, 3, H, W], graine utilisée).
+    pub fn generate(&self, params: &GenerationParams) -> anyhow::Result<(Tensor, u64)> {
+        let steps = params.steps.unwrap_or(self.config.default_steps).max(1) as usize;
+        let cfg_scale = params.cfg.unwrap_or(self.config.default_cfg_scale) as f64;
+        let w = params.width.unwrap_or(self.config.default_width) as usize;
+        let h = params.height.unwrap_or(self.config.default_height) as usize;
+        let seed = self.resolve_seed(params.seed);
         anyhow::ensure!(
             w % 64 == 0 && h % 64 == 0 && w > 0 && h > 0,
             "width/height doivent être des multiples de 64 ({}x{})",
@@ -69,17 +99,17 @@ impl DiffusionPipeline {
             h
         );
 
-        println!("Starting pipeline: {}x{}, steps: {}, cfg: {}", w, h, steps, cfg_scale);
+        println!("Starting pipeline: {}x{}, steps: {}, cfg: {}, seed: {}", w, h, steps, cfg_scale, seed);
 
         let scheduler = self.version.sd_config_sized(Some(h), Some(w)).build_scheduler(steps)?;
 
         // Embeddings [uncond ; cond] pour le Classifier-Free Guidance en un seul passage.
-        let uncond = self.clip.encode("")?;
-        let cond = self.clip.encode(prompt)?;
+        let uncond = self.clip.encode(&params.negative_prompt)?;
+        let cond = self.clip.encode(&params.prompt)?;
         let context = Tensor::cat(&[uncond, cond], 0)?.to_dtype(self.dtype)?;
 
         let latent_shape = (1, LATENT_CHANNELS, h / 8, w / 8);
-        let mut latents = (Tensor::randn(0f32, 1f32, latent_shape, &self.device)?
+        let mut latents = (seeded_noise(seed, latent_shape, &self.device)?
             * scheduler.init_noise_sigma())?
         .to_dtype(self.dtype)?;
 
@@ -100,7 +130,7 @@ impl DiffusionPipeline {
 
         let image = self.vae.decode(&latents)?;
         debug_assert_eq!(image.dim(D::Minus1)?, w);
-        Ok(image)
+        Ok((image, seed))
     }
 }
 
@@ -110,19 +140,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seeded_noise_is_reproducible() -> anyhow::Result<()> {
+        let shape = (1, LATENT_CHANNELS, 8, 8);
+        let a = seeded_noise(42, shape, &Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
+        let b = seeded_noise(42, shape, &Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
+        let c = seeded_noise(43, shape, &Device::Cpu)?.flatten_all()?.to_vec1::<f32>()?;
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        let mean = a.iter().sum::<f32>() / a.len() as f32;
+        assert!(mean.abs() < 0.3, "mean={}", mean);
+        Ok(())
+    }
+
+    #[test]
     #[ignore]
     fn generates_an_image_end_to_end() -> anyhow::Result<()> {
         let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS")?);
         let config = Config {
             models_dir: dir.clone(),
             precision: "f32".into(),
-            default_width: 512,
-            default_height: 512,
             ..Config::default()
         };
         let pipeline = DiffusionPipeline::from_config(&config)?;
-        let img = pipeline.generate("a red apple on a wooden table, photo", Some(15), Some(7.5))?;
-        assert_eq!(img.dims(), &[1, 3, 512, 512]);
+        let params = GenerationParams {
+            prompt: "a red apple on a wooden table, photo".into(),
+            negative_prompt: "blurry, low quality".into(),
+            steps: Some(4),
+            cfg: Some(7.5),
+            width: Some(256),
+            height: Some(256),
+            seed: Some(1234),
+        };
+        let (img, seed) = pipeline.generate(&params)?;
+        assert_eq!(seed, 1234);
+        assert_eq!(img.dims(), &[1, 3, 256, 256]);
         std::fs::write(dir.join("e2e.png"), crate::utils::tensor_to_png(&img)?)?;
         Ok(())
     }

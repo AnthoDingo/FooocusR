@@ -10,17 +10,52 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use std::sync::Arc;
 use tokio::fs;
-use crate::pipeline::DiffusionPipeline;
+use crate::pipeline::{DiffusionPipeline, GenerationParams};
 use crate::core::config::Config;
 
 #[derive(Deserialize)]
 pub struct GenerationRequest {
     pub prompt: String,
+    pub negative_prompt: Option<String>,
     pub style: Option<String>,
     pub n: Option<u32>,
-    pub size: Option<Vec<u32>>,
+    pub size: Option<SizeParam>,
+    pub seed: Option<u64>,
     pub cfg: Option<f32>,
     pub steps: Option<u32>,
+}
+
+/// `size` : `[width, height]` ou chaîne OpenAI `"WxH"`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum SizeParam {
+    Array(Vec<u32>),
+    Text(String),
+}
+
+pub const MAX_SIDE: u32 = 2048;
+pub const MAX_N: u32 = 4;
+
+/// Valide `size` ; `None` => valeurs par défaut de la config.
+pub fn parse_size(size: Option<&SizeParam>, config: &Config) -> Result<(u32, u32), String> {
+    let (w, h) = match size {
+        None => (config.default_width, config.default_height),
+        Some(SizeParam::Array(v)) if v.len() == 2 => (v[0], v[1]),
+        Some(SizeParam::Array(v)) => return Err(format!("size must be [width, height], got {} values", v.len())),
+        Some(SizeParam::Text(t)) => {
+            let parsed = t
+                .split_once(['x', 'X'])
+                .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
+            parsed.ok_or_else(|| format!("Invalid size '{}', expected \"WxH\"", t))?
+        }
+    };
+    if w == 0 || h == 0 || w % 64 != 0 || h % 64 != 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Err(format!(
+            "Invalid size {}x{}: width and height must be non-zero multiples of 64, at most {}",
+            w, h, MAX_SIDE
+        ));
+    }
+    Ok((w, h))
 }
 
 #[derive(Serialize)]
@@ -34,6 +69,8 @@ pub struct GenerationResponse {
 pub struct ImageData {
     pub b64_json: String,
     pub revised_prompt: Option<String>,
+    /// Graine utilisée (pour reproduire l'image).
+    pub seed: u64,
 }
 
 pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> anyhow::Result<()> {
@@ -104,34 +141,87 @@ pub async fn handle_generation(
         "general" => payload.prompt,
         other => return Err((StatusCode::BAD_REQUEST, format!("Unknown style '{}'", other))),
     };
+    let bad = |m: String| (StatusCode::BAD_REQUEST, m);
+    let n = payload.n.unwrap_or(1);
+    if !(1..=MAX_N).contains(&n) {
+        return Err(bad(format!("n must be between 1 and {}, got {}", MAX_N, n)));
+    }
+    let (width, height) = parse_size(payload.size.as_ref(), &pipeline.config).map_err(bad)?;
     let steps = payload.steps;
     let cfg = payload.cfg;
+    let negative_prompt = payload.negative_prompt.unwrap_or_default();
+    let base_seed = pipeline.resolve_seed(payload.seed);
 
-    println!("API Request received: Prompt='{}', Style='{}', Steps={:?}, CFG={:?}", prompt, style, steps, cfg);
+    println!(
+        "API Request received: Prompt='{}', Negative='{}', Style='{}', Size={}x{}, n={}, Steps={:?}, CFG={:?}, Seed={}",
+        prompt, negative_prompt, style, width, height, n, steps, cfg, base_seed
+    );
 
     // La generation est bloquante (calcul intensif) : on la sort du runtime async.
     let p = Arc::clone(&pipeline);
     let pr = prompt.clone();
-    let result = tokio::task::spawn_blocking(move || p.generate(&pr, steps, cfg))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Task failed: {}", e)))?;
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(Vec<u8>, u64)>> {
+        (0..n as u64)
+            .map(|i| {
+                let params = GenerationParams {
+                    prompt: pr.clone(),
+                    negative_prompt: negative_prompt.clone(),
+                    steps,
+                    cfg,
+                    width: Some(width),
+                    height: Some(height),
+                    seed: Some(base_seed.wrapping_add(i)),
+                };
+                let (image, seed) = p.generate(&params)?;
+                Ok((crate::utils::tensor_to_png(&image)?, seed))
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Task failed: {}", e)))?;
 
     match result {
-        Ok(image) => {
-            let png = crate::utils::tensor_to_png(&image)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("PNG encoding failed: {}", e)))?;
+        Ok(images) => {
             let created = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            Ok(Json(GenerationResponse {
-                data: vec![ImageData {
+            let data = images
+                .into_iter()
+                .map(|(png, seed)| ImageData {
                     b64_json: base64::engine::general_purpose::STANDARD.encode(png),
-                    revised_prompt: Some(prompt),
-                }],
-                created,
-            }))
+                    revised_prompt: Some(prompt.clone()),
+                    seed,
+                })
+                .collect();
+            Ok(Json(GenerationResponse { data, created }))
         }
         Err(e) => {
             eprintln!("Error during generation: {:?}", e);
             Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Internal Server Error: {}", e)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_parsing_and_validation() {
+        let c = Config::default();
+        assert_eq!(parse_size(None, &c), Ok((512, 512)));
+        assert_eq!(parse_size(Some(&SizeParam::Array(vec![768, 512])), &c), Ok((768, 512)));
+        assert_eq!(parse_size(Some(&SizeParam::Text("1024x640".into())), &c), Ok((1024, 640)));
+        assert!(parse_size(Some(&SizeParam::Array(vec![500, 512])), &c).is_err());
+        assert!(parse_size(Some(&SizeParam::Array(vec![512])), &c).is_err());
+        assert!(parse_size(Some(&SizeParam::Array(vec![4096, 512])), &c).is_err());
+        assert!(parse_size(Some(&SizeParam::Text("big".into())), &c).is_err());
+    }
+
+    #[test]
+    fn request_accepts_both_size_forms() {
+        let a: GenerationRequest = serde_json::from_str(r#"{"prompt":"x","size":[256,256],"seed":7}"#).unwrap();
+        assert!(matches!(a.size, Some(SizeParam::Array(_))));
+        assert_eq!(a.seed, Some(7));
+        let b: GenerationRequest = serde_json::from_str(r#"{"prompt":"x","size":"256x256"}"#).unwrap();
+        assert!(matches!(b.size, Some(SizeParam::Text(_))));
     }
 }
