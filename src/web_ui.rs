@@ -23,8 +23,9 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
 
     let addr = format!("{}:{}", config.ui_addr, config.ui_port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("Web UI running on http://{}", addr);
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    log::info!("Web UI running on http://{}", addr);
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(crate::shutdown::signal()).await?;
+    log::info!("Web UI stopped");
     Ok(())
 }
 

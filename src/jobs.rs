@@ -31,6 +31,8 @@ pub struct GenerationJob {
     pub base_seed: u64,
     pub n: u32,
     pub scheduler: Option<String>,
+    /// Styles appliqués (pour les métadonnées PNG).
+    pub styles: Vec<String>,
 }
 
 /// Progress callback: `(done, total)` ; returns `false` to request cancellation.
@@ -62,7 +64,27 @@ impl Generator for PipelineGenerator {
             let n = job.n as usize;
             let cb = |step: usize, total: usize| progress(i * total + step, n * total);
             let (image, seed) = self.0.generate_with_progress(&params, &cb)?;
-            let png = crate::utils::tensor_to_png(&image)?;
+            let conf = &self.0.config;
+            let meta = crate::storage::ImageMetadata {
+                prompt: job.prompt.clone(),
+                negative_prompt: job.negative_prompt.clone(),
+                styles: job.styles.clone(),
+                seed,
+                steps: job.steps.unwrap_or(conf.default_steps).max(1),
+                cfg: job.cfg.unwrap_or(conf.default_cfg_scale),
+                scheduler: job.scheduler.clone().unwrap_or_else(|| conf.scheduler.clone()),
+                width: job.width,
+                height: job.height,
+                sd_version: conf.sd_version.clone(),
+            };
+            let png = crate::utils::tensor_to_png_with_metadata(&image, &meta.to_pairs())?;
+            if conf.save_outputs {
+                // Un échec d'écriture ne fait pas échouer la génération.
+                match crate::storage::save_png(&conf.output_dir, seed, &png) {
+                    Ok(path) => log::info!("Saved {}", path.display()),
+                    Err(e) => log::error!("Could not save image to {:?}: {:#}", conf.output_dir, e),
+                }
+            }
             data.push(ImageData {
                 b64_json: base64::engine::general_purpose::STANDARD.encode(png),
                 revised_prompt: Some(job.prompt.clone()),

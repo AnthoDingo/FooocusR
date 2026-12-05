@@ -670,6 +670,7 @@ dependencies = [
  "half",
  "image",
  "log",
+ "png",
  "rand",
  "rand_distr",
  "serde",

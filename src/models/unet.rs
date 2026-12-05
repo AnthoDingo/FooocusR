@@ -10,7 +10,7 @@ pub struct UNet {
 
 impl UNet {
     pub fn new(weights: &Path, version: SdVersion, device: &Device, dtype: DType) -> Result<Self> {
-        println!("Initializing UNet from {:?}...", weights);
+        log::info!("Initializing UNet from {:?}...", weights);
         let model = version.sd_config().build_unet(weights, device, 4, false, dtype)?;
         Ok(Self { model })
     }

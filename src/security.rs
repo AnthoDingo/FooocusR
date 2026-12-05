@@ -200,7 +200,7 @@ pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
             .filter_map(|o| match HeaderValue::from_str(o.trim_end_matches('/')) {
                 Ok(v) => Some(v),
                 Err(_) => {
-                    eprintln!("WARNING: ignoring invalid CORS origin '{}'", o);
+                    log::warn!("Ignoring invalid CORS origin '{}'", o);
                     None
                 }
             })
@@ -243,9 +243,9 @@ pub fn log_startup_warnings(config: &Config) {
         exposed.push(format!("Web UI on {}", config.ui_addr));
     }
     if sec.auth_enabled() {
-        println!("API key authentication enabled ({} key(s)).", sec.keys.len());
+        log::info!("API key authentication enabled ({} key(s)).", sec.keys.len());
     } else if !exposed.is_empty() {
-        eprintln!(
+        log::warn!(
             "WARNING: {} listening on a non-loopback address WITHOUT authentication. \
              Anyone on the network can generate images. Set `api_keys` in config.json \
              or the {} environment variable.",
@@ -254,7 +254,7 @@ pub fn log_startup_warnings(config: &Config) {
         );
     }
     if sec.cors_origins.iter().any(|o| o.trim() == "*") {
-        eprintln!("WARNING: CORS allows any origin (\"*\").");
+        log::warn!("CORS allows any origin (\"*\").");
     }
 }
 

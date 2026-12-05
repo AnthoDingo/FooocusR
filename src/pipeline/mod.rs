@@ -135,7 +135,8 @@ impl DiffusionPipeline {
             h
         );
 
-        println!(
+        let started = std::time::Instant::now();
+        log::info!(
             "Starting pipeline: {}x{}, steps: {}, cfg: {}, seed: {}, scheduler: {:?}",
             w, h, steps, cfg_scale, seed, scheduler_kind
         );
@@ -157,7 +158,7 @@ impl DiffusionPipeline {
             if !progress(i, timesteps.len()) {
                 return Err(Cancelled.into());
             }
-            log::info!("step {}/{} (t={})", i + 1, timesteps.len(), t);
+            log::debug!("step {}/{} (t={})", i + 1, timesteps.len(), t);
             let input = Tensor::cat(&[&latents, &latents], 0)?;
             let input = scheduler.scale_model_input(input, t)?;
             let noise = self.unet.forward(&input, t as f64, &context)?;
@@ -175,6 +176,14 @@ impl DiffusionPipeline {
         }
         let image = self.vae.decode(&latents)?;
         debug_assert_eq!(image.dim(D::Minus1)?, w);
+        log::info!(
+            "Generated {}x{} image in {:.2}s ({} steps, seed {})",
+            w,
+            h,
+            started.elapsed().as_secs_f32(),
+            steps,
+            seed
+        );
         Ok((image, seed))
     }
 }

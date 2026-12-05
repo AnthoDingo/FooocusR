@@ -79,6 +79,10 @@ pub struct Config {
     /// Maximum number of finished jobs kept in memory (oldest purged first).
     #[serde(default = "default_max_finished_jobs")]
     pub max_finished_jobs: usize,
+
+    /// Write each generated PNG to output_dir/YYYY-MM-DD/<timestamp>_<seed>.png.
+    #[serde(default = "default_true")]
+    pub save_outputs: bool,
 }
 
 fn default_max_concurrent_jobs() -> usize {
@@ -99,6 +103,10 @@ fn default_max_finished_jobs() -> usize {
 
 fn default_rate_limit() -> u32 {
     30
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_scheduler() -> String {
@@ -140,6 +148,7 @@ impl Default for Config {
             max_queue_size: default_max_queue_size(),
             job_ttl_secs: default_job_ttl_secs(),
             max_finished_jobs: default_max_finished_jobs(),
+            save_outputs: true,
         }
     }
 }

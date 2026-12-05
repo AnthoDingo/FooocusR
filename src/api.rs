@@ -82,14 +82,20 @@ pub struct ImageData {
     pub seed: u64,
 }
 
-pub async fn start_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQueue>, config: Config) -> anyhow::Result<()> {
+pub async fn start_server(
+    pipeline: Arc<DiffusionPipeline>,
+    jobs: Arc<JobQueue>,
+    config: Config,
+    health: Arc<crate::health::HealthState>,
+) -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/v1/images/generations", post(handle_generation))
         .route("/v1/jobs", post(submit_job))
         .route("/v1/jobs/:id", get(get_job).delete(cancel_job))
         .route("/v1/styles", get(list_styles))
         .with_state(pipeline)
-        .layer(Extension(jobs));
+        .layer(Extension(jobs))
+        .merge(crate::health::router(health));
 
     if config.enable_swagger {
         app = app
@@ -100,11 +106,14 @@ pub async fn start_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQueue>,
 
     let addr = format!("{}:{}", config.api_addr, config.api_port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("API Server running on http://{}", addr);
+    log::info!("API Server running on http://{}", addr);
     if config.enable_swagger {
-        println!("Swagger UI available at http://{}/docs", addr);
+        log::info!("Swagger UI available at http://{}/docs", addr);
     }
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(crate::shutdown::signal())
+        .await?;
+    log::info!("API server stopped");
     Ok(())
 }
 
@@ -178,10 +187,12 @@ pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> 
         crate::models::sd::SchedulerKind::parse(s).map_err(|e| bad(e.to_string()))?;
     }
 
-    println!(
-        "API Request received: Prompt='{}', Negative='{}', Style='{}', Size={}x{}, n={}, Steps={:?}, CFG={:?}, Seed={}",
-        prompt, negative_prompt, style, width, height, n, payload.steps, payload.cfg, base_seed
+    log::info!(
+        "Generation request: size={}x{} n={} steps={:?} cfg={:?} seed={} styles=[{}] prompt_chars={}",
+        width, height, n, payload.steps, payload.cfg, base_seed, style, prompt.chars().count()
     );
+    log::debug!("Prompt='{}' Negative='{}'", prompt, negative_prompt);
+
     Ok(GenerationJob {
         prompt,
         negative_prompt,
@@ -192,6 +203,7 @@ pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> 
         base_seed,
         n,
         scheduler: payload.scheduler,
+        styles: style_names,
     })
 }
 

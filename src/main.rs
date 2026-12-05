@@ -4,11 +4,14 @@ use std::sync::Arc;
 
 mod api;
 mod core;
+mod health;
 mod jobs;
 mod models;
 mod pipeline;
 mod prompt_expansion;
 mod security;
+mod shutdown;
+mod storage;
 mod styles;
 mod utils;
 mod web_ui;
@@ -58,7 +61,7 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    env_logger::init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
 
     // Configuration : fichier config.json, surchargée par la ligne de commande.
@@ -87,18 +90,51 @@ async fn main() -> anyhow::Result<()> {
         config.ui_port = p;
     }
 
-    println!("--- Fooocus Rust Engine ---");
-    println!("Models: {:?}", config.models_dir);
-    println!("Steps: {}", config.default_steps);
-    println!("CFG: {}", config.default_cfg_scale);
-    println!("Disable UI: {}", config.disable_ui);
+    log::info!("--- Fooocus Rust Engine {} ---", env!("CARGO_PKG_VERSION"));
+    log::info!(
+        "models_dir={:?} sd_version={} steps={} cfg={} disable_ui={} save_outputs={} output_dir={:?}",
+        config.models_dir,
+        config.sd_version,
+        config.default_steps,
+        config.default_cfg_scale,
+        config.disable_ui,
+        config.save_outputs,
+        config.output_dir
+    );
 
     security::log_startup_warnings(&config);
 
     styles::init(&config);
     prompt_expansion::set_enabled_by_default(config.prompt_expansion);
 
-    let pipeline = Arc::new(DiffusionPipeline::from_config(&config)?);
+    // Message clair listant les poids manquants plutôt qu'une chaîne d'erreurs brute.
+    if let Err(e) = health::check_weights(&config.models_dir, &config.sd_version) {
+        log::error!("{}", e);
+        std::process::exit(2);
+    }
+
+    // Les modèles sont chargés avant de servir (les handlers prennent Arc<DiffusionPipeline>) ;
+    // /ready est donc à 200 dès que le serveur écoute.
+    let health_state = health::HealthState::new();
+    let t0 = std::time::Instant::now();
+    let pipeline = match DiffusionPipeline::from_config(&config) {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            log::error!("Failed to load models from {:?}: {:#}", config.models_dir, e);
+            std::process::exit(1);
+        }
+    };
+    log::info!(
+        "Models loaded in {:.1}s (device={:?}, dtype={:?})",
+        t0.elapsed().as_secs_f32(),
+        pipeline.device,
+        pipeline.dtype
+    );
+    health_state.set_ready(health::ModelInfo {
+        sd_version: config.sd_version.clone(),
+        device: format!("{:?}", pipeline.device),
+        dtype: format!("{:?}", pipeline.dtype),
+    });
 
     // File de jobs : limite le nombre de générations simultanées.
     let jobs = jobs::JobQueue::start(
@@ -107,7 +143,12 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Serveur API (toujours actif)
-    let api = tokio::spawn(api::start_server(Arc::clone(&pipeline), Arc::clone(&jobs), config.clone()));
+    let api = tokio::spawn(api::start_server(
+        Arc::clone(&pipeline),
+        Arc::clone(&jobs),
+        config.clone(),
+        Arc::clone(&health_state),
+    ));
 
     // Web UI optionnelle
     let ui = if !config.disable_ui {
@@ -116,11 +157,12 @@ async fn main() -> anyhow::Result<()> {
         None
     };
 
-    println!("\n[Status] Engine is running...");
+    log::info!("Engine is running");
 
     api.await??;
     if let Some(ui) = ui {
         ui.await??;
     }
+    log::info!("Shutdown complete");
     Ok(())
 }
