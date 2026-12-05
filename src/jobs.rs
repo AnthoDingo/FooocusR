@@ -1,0 +1,553 @@
+//! Generation job queue.
+//!
+//! A bounded FIFO of pending jobs consumed by `max_concurrent_jobs` workers.
+//! Each generation runs on a blocking thread (`spawn_blocking`). Finished jobs
+//! are kept in memory for `job_ttl_secs` (and at most `max_finished_jobs`).
+//! The generation itself is abstracted behind [`Generator`] so the queue can be
+//! tested without model weights.
+
+use crate::api::{GenerationResponse, ImageData};
+use crate::core::config::Config;
+use crate::pipeline::{Cancelled, DiffusionPipeline, GenerationParams};
+use base64::Engine as _;
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{watch, Notify};
+
+/// A validated generation request (all defaults resolved except steps/cfg/scheduler,
+/// which the pipeline resolves from its config).
+#[derive(Debug, Clone, Default)]
+pub struct GenerationJob {
+    pub prompt: String,
+    pub negative_prompt: String,
+    pub steps: Option<u32>,
+    pub cfg: Option<f32>,
+    pub width: u32,
+    pub height: u32,
+    /// Seed of the first image; image i uses `base_seed + i`.
+    pub base_seed: u64,
+    pub n: u32,
+    pub scheduler: Option<String>,
+}
+
+/// Progress callback: `(done, total)` ; returns `false` to request cancellation.
+pub type Progress<'a> = &'a dyn Fn(usize, usize) -> bool;
+
+/// Runs a job synchronously (called on a blocking thread).
+pub trait Generator: Send + Sync + 'static {
+    fn generate(&self, job: &GenerationJob, progress: Progress<'_>) -> anyhow::Result<GenerationResponse>;
+}
+
+/// Generator backed by the real diffusion pipeline.
+pub struct PipelineGenerator(pub Arc<DiffusionPipeline>);
+
+impl Generator for PipelineGenerator {
+    fn generate(&self, job: &GenerationJob, progress: Progress<'_>) -> anyhow::Result<GenerationResponse> {
+        let mut data = Vec::with_capacity(job.n as usize);
+        for i in 0..job.n as usize {
+            let params = GenerationParams {
+                prompt: job.prompt.clone(),
+                negative_prompt: job.negative_prompt.clone(),
+                steps: job.steps,
+                cfg: job.cfg,
+                width: Some(job.width),
+                height: Some(job.height),
+                seed: Some(job.base_seed.wrapping_add(i as u64)),
+                scheduler: job.scheduler.clone(),
+            };
+            // Overall progress across the n images.
+            let n = job.n as usize;
+            let cb = |step: usize, total: usize| progress(i * total + step, n * total);
+            let (image, seed) = self.0.generate_with_progress(&params, &cb)?;
+            let png = crate::utils::tensor_to_png(&image)?;
+            data.push(ImageData {
+                b64_json: base64::engine::general_purpose::STANDARD.encode(png),
+                revised_prompt: Some(job.prompt.clone()),
+                seed,
+            });
+        }
+        Ok(GenerationResponse { data, created: unix_now() })
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct JobProgress {
+    pub step: usize,
+    pub total: usize,
+}
+
+/// Public view of a job (JSON body of `GET /v1/jobs/{id}`).
+#[derive(Clone, Serialize)]
+pub struct JobView {
+    pub id: String,
+    pub status: JobStatus,
+    /// 1-based position in the queue (queued jobs only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<GenerationResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Unix timestamps (seconds).
+    pub created_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitError {
+    QueueFull { capacity: usize },
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QueueFull { capacity } => write!(
+                f,
+                "Job queue is full ({} jobs waiting); retry later",
+                capacity
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelError {
+    NotFound,
+    /// The job already succeeded or failed.
+    AlreadyFinished(JobStatus),
+}
+
+struct JobRecord {
+    job: Option<GenerationJob>,
+    status: JobStatus,
+    progress: Option<JobProgress>,
+    result: Option<GenerationResponse>,
+    error: Option<String>,
+    created_at: u64,
+    finished_at: Option<u64>,
+    finished_instant: Option<Instant>,
+    cancel: Arc<AtomicBool>,
+    done: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct Inner {
+    jobs: HashMap<String, JobRecord>,
+    pending: VecDeque<String>,
+    /// Finished job ids, oldest first.
+    finished: VecDeque<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueueLimits {
+    pub max_concurrent: usize,
+    pub max_queue_size: usize,
+    pub ttl: Duration,
+    pub max_finished: usize,
+}
+
+impl QueueLimits {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            max_concurrent: config.max_concurrent_jobs.max(1),
+            max_queue_size: config.max_queue_size,
+            ttl: Duration::from_secs(config.job_ttl_secs),
+            max_finished: config.max_finished_jobs,
+        }
+    }
+}
+
+pub struct JobQueue {
+    inner: Mutex<Inner>,
+    notify: Notify,
+    limits: QueueLimits,
+    generator: Arc<dyn Generator>,
+    next_id: AtomicU64,
+    running: AtomicUsize,
+}
+
+impl JobQueue {
+    /// Creates the queue and spawns its workers plus a periodic purge task
+    /// (must be called within a tokio runtime).
+    pub fn start(generator: Arc<dyn Generator>, limits: QueueLimits) -> Arc<Self> {
+        let q = Arc::new(Self {
+            inner: Mutex::new(Inner::default()),
+            notify: Notify::new(),
+            limits,
+            generator,
+            next_id: AtomicU64::new(1),
+            running: AtomicUsize::new(0),
+        });
+        for _ in 0..q.limits.max_concurrent.max(1) {
+            tokio::spawn(Arc::clone(&q).worker());
+        }
+        let weak = Arc::downgrade(&q);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                match weak.upgrade() {
+                    Some(q) => q.purge_expired_at(Instant::now()),
+                    None => break,
+                }
+            }
+        });
+        q
+    }
+
+    /// Enqueues a job; returns `(id, 1-based queue position)`.
+    pub fn submit(&self, job: GenerationJob) -> Result<(String, usize), SubmitError> {
+        self.purge_expired_at(Instant::now());
+        let mut inner = self.inner.lock().unwrap();
+        if inner.pending.len() >= self.limits.max_queue_size {
+            return Err(SubmitError::QueueFull { capacity: self.limits.max_queue_size });
+        }
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = format!("job_{:x}{:08x}", unix_now(), seq);
+        let (done, _) = watch::channel(false);
+        inner.jobs.insert(
+            id.clone(),
+            JobRecord {
+                job: Some(job),
+                status: JobStatus::Queued,
+                progress: None,
+                result: None,
+                error: None,
+                created_at: unix_now(),
+                finished_at: None,
+                finished_instant: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                done,
+            },
+        );
+        inner.pending.push_back(id.clone());
+        let position = inner.pending.len();
+        drop(inner);
+        self.notify.notify_one();
+        Ok((id, position))
+    }
+
+    pub fn get(&self, id: &str) -> Option<JobView> {
+        let inner = self.inner.lock().unwrap();
+        let r = inner.jobs.get(id)?;
+        let position = (r.status == JobStatus::Queued)
+            .then(|| inner.pending.iter().position(|p| p == id).map(|i| i + 1))
+            .flatten();
+        Some(JobView {
+            id: id.to_string(),
+            status: r.status,
+            position,
+            progress: r.progress,
+            result: r.result.clone(),
+            error: r.error.clone(),
+            created_at: r.created_at,
+            finished_at: r.finished_at,
+        })
+    }
+
+    /// Cancels a queued job immediately, or flags a running job (it stops at its next step).
+    pub fn cancel(&self, id: &str) -> Result<JobView, CancelError> {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let r = inner.jobs.get_mut(id).ok_or(CancelError::NotFound)?;
+            match r.status {
+                JobStatus::Queued => {
+                    r.cancel.store(true, Ordering::SeqCst);
+                    inner.pending.retain(|p| p != id);
+                    Self::finish(&mut inner, id, JobStatus::Cancelled, None, Some("cancelled".into()));
+                }
+                JobStatus::Running => r.cancel.store(true, Ordering::SeqCst),
+                JobStatus::Cancelled => {}
+                s @ (JobStatus::Succeeded | JobStatus::Failed) => return Err(CancelError::AlreadyFinished(s)),
+            }
+        }
+        self.enforce_cap();
+        self.get(id).ok_or(CancelError::NotFound)
+    }
+
+    /// Waits until the job is finished and returns its final view (`None` if unknown/purged).
+    pub async fn wait(&self, id: &str) -> Option<JobView> {
+        let mut rx = {
+            let inner = self.inner.lock().unwrap();
+            inner.jobs.get(id)?.done.subscribe()
+        };
+        // An error means the record (and its sender) was dropped: fall through to get().
+        let _ = rx.wait_for(|d| *d).await;
+        self.get(id)
+    }
+
+    /// Number of jobs waiting / running (e.g. for a health endpoint).
+    #[allow(dead_code)]
+    pub fn stats(&self) -> (usize, usize) {
+        (self.inner.lock().unwrap().pending.len(), self.running.load(Ordering::Relaxed))
+    }
+
+    /// Removes finished jobs older than the TTL (relative to `now`) and enforces the cap.
+    pub fn purge_expired_at(&self, now: Instant) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            while let Some(id) = inner.finished.front().cloned() {
+                let expired = inner
+                    .jobs
+                    .get(&id)
+                    .and_then(|r| r.finished_instant)
+                    .map_or(true, |t| now.saturating_duration_since(t) >= self.limits.ttl);
+                if !expired {
+                    break;
+                }
+                inner.finished.pop_front();
+                inner.jobs.remove(&id);
+            }
+        }
+        self.enforce_cap();
+    }
+
+    fn enforce_cap(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        while inner.finished.len() > self.limits.max_finished {
+            if let Some(id) = inner.finished.pop_front() {
+                inner.jobs.remove(&id);
+            }
+        }
+    }
+
+    fn finish(inner: &mut Inner, id: &str, status: JobStatus, result: Option<GenerationResponse>, error: Option<String>) {
+        if let Some(r) = inner.jobs.get_mut(id) {
+            r.status = status;
+            r.result = result;
+            r.error = error;
+            r.job = None;
+            r.finished_at = Some(unix_now());
+            r.finished_instant = Some(Instant::now());
+            r.done.send_replace(true);
+            inner.finished.push_back(id.to_string());
+        }
+    }
+
+    async fn worker(self: Arc<Self>) {
+        loop {
+            let next = {
+                let mut inner = self.inner.lock().unwrap();
+                let mut found = None;
+                while let Some(id) = inner.pending.pop_front() {
+                    if let Some(r) = inner.jobs.get_mut(&id) {
+                        if r.status == JobStatus::Queued {
+                            if let Some(job) = r.job.take() {
+                                r.status = JobStatus::Running;
+                                found = Some((id, job, Arc::clone(&r.cancel)));
+                                break;
+                            }
+                        }
+                    }
+                }
+                found
+            };
+            let Some((id, job, cancel)) = next else {
+                self.notify.notified().await;
+                continue;
+            };
+            self.running.fetch_add(1, Ordering::Relaxed);
+            let q = Arc::clone(&self);
+            let gen = Arc::clone(&self.generator);
+            let job_id = id.clone();
+            let flag = Arc::clone(&cancel);
+            let outcome = tokio::task::spawn_blocking(move || {
+                let progress = |step: usize, total: usize| {
+                    if let Some(r) = q.inner.lock().unwrap().jobs.get_mut(&job_id) {
+                        r.progress = Some(JobProgress { step, total });
+                    }
+                    !flag.load(Ordering::SeqCst)
+                };
+                gen.generate(&job, &progress)
+            })
+            .await;
+            self.running.fetch_sub(1, Ordering::Relaxed);
+            {
+                let mut inner = self.inner.lock().unwrap();
+                match outcome {
+                    Ok(Ok(resp)) => Self::finish(&mut inner, &id, JobStatus::Succeeded, Some(resp), None),
+                    Ok(Err(e)) if cancel.load(Ordering::SeqCst) || e.is::<Cancelled>() => {
+                        Self::finish(&mut inner, &id, JobStatus::Cancelled, None, Some("cancelled".into()))
+                    }
+                    Ok(Err(e)) => {
+                        log::error!("job {} failed: {:?}", id, e);
+                        Self::finish(&mut inner, &id, JobStatus::Failed, None, Some(e.to_string()))
+                    }
+                    Err(e) => Self::finish(&mut inner, &id, JobStatus::Failed, None, Some(format!("task panicked: {}", e))),
+                }
+            }
+            self.enforce_cap();
+        }
+    }
+}
+
+/// Cancels the job when dropped unless disarmed (used by the synchronous endpoint
+/// so that a client disconnect does not leave an orphan generation).
+pub struct CancelOnDrop<'a> {
+    pub queue: &'a JobQueue,
+    pub id: Option<String>,
+}
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let _ = self.queue.cancel(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Fake generator: records the order of prompts, `steps` steps each, and
+    /// blocks on a gate channel per step when `gated`.
+    struct Fake {
+        order: Mutex<Vec<String>>,
+        gate: Option<Mutex<mpsc::Receiver<()>>>,
+    }
+
+    impl Generator for Fake {
+        fn generate(&self, job: &GenerationJob, progress: Progress<'_>) -> anyhow::Result<GenerationResponse> {
+            self.order.lock().unwrap().push(job.prompt.clone());
+            if job.prompt == "fail" {
+                anyhow::bail!("boom");
+            }
+            let total = job.steps.unwrap_or(2) as usize;
+            for i in 0..total {
+                if !progress(i, total) {
+                    return Err(Cancelled.into());
+                }
+                if let Some(g) = &self.gate {
+                    g.lock().unwrap().recv().ok();
+                }
+            }
+            progress(total, total);
+            Ok(GenerationResponse {
+                data: vec![ImageData { b64_json: String::new(), revised_prompt: Some(job.prompt.clone()), seed: job.base_seed }],
+                created: 0,
+            })
+        }
+    }
+
+    fn limits(queue: usize) -> QueueLimits {
+        QueueLimits { max_concurrent: 1, max_queue_size: queue, ttl: Duration::from_secs(60), max_finished: 100 }
+    }
+
+    fn job(p: &str) -> GenerationJob {
+        GenerationJob { prompt: p.into(), n: 1, ..Default::default() }
+    }
+
+    async fn wait_status(q: &JobQueue, id: &str, s: JobStatus) {
+        for _ in 0..500 {
+            if q.get(id).map(|v| v.status) == Some(s) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("job {} never reached {:?}", id, s);
+    }
+
+    #[tokio::test]
+    async fn runs_jobs_in_fifo_order() {
+        let fake = Arc::new(Fake { order: Mutex::new(vec![]), gate: None });
+        let q = JobQueue::start(fake.clone(), limits(16));
+        let ids: Vec<_> = ["a", "b", "c", "fail"].iter().map(|p| q.submit(job(p)).unwrap().0).collect();
+        for id in &ids {
+            q.wait(id).await.unwrap();
+        }
+        assert_eq!(*fake.order.lock().unwrap(), vec!["a", "b", "c", "fail"]);
+        let a = q.get(&ids[0]).unwrap();
+        assert_eq!(a.status, JobStatus::Succeeded);
+        assert_eq!(a.progress, Some(JobProgress { step: 2, total: 2 }));
+        assert_eq!(a.result.unwrap().data[0].revised_prompt.as_deref(), Some("a"));
+        let f = q.get(&ids[3]).unwrap();
+        assert_eq!(f.status, JobStatus::Failed);
+        assert!(f.error.unwrap().contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn full_queue_is_rejected_and_positions_reported() {
+        let (tx, rx) = mpsc::channel();
+        let fake = Arc::new(Fake { order: Mutex::new(vec![]), gate: Some(Mutex::new(rx)) });
+        let q = JobQueue::start(fake, limits(2));
+        let (running, _) = q.submit(job("r")).unwrap();
+        wait_status(&q, &running, JobStatus::Running).await;
+        let (a, pa) = q.submit(job("a")).unwrap();
+        let (_b, pb) = q.submit(job("b")).unwrap();
+        assert_eq!((pa, pb), (1, 2));
+        assert_eq!(q.get(&a).unwrap().position, Some(1));
+        assert_eq!(q.submit(job("c")), Err(SubmitError::QueueFull { capacity: 2 }));
+        assert_eq!(q.stats(), (2, 1));
+        // Free a slot: running job completes, "a" starts, a new job fits.
+        for _ in 0..2 {
+            tx.send(()).unwrap();
+        }
+        wait_status(&q, &a, JobStatus::Running).await;
+        assert!(q.submit(job("c")).is_ok());
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn cancels_queued_and_running_jobs() {
+        let (tx, rx) = mpsc::channel();
+        let fake = Arc::new(Fake { order: Mutex::new(vec![]), gate: Some(Mutex::new(rx)) });
+        let q = JobQueue::start(fake.clone(), limits(4));
+        let (running, _) = q.submit(GenerationJob { steps: Some(5), ..job("r") }).unwrap();
+        wait_status(&q, &running, JobStatus::Running).await;
+        let (queued, _) = q.submit(job("q")).unwrap();
+        let (next, _) = q.submit(job("n")).unwrap();
+
+        assert_eq!(q.cancel(&queued).unwrap().status, JobStatus::Cancelled);
+        assert_eq!(q.get(&next).unwrap().position, Some(1));
+        assert_eq!(q.cancel(&running).unwrap().status, JobStatus::Running);
+        tx.send(()).unwrap(); // let the running job reach its next step
+        let v = q.wait(&running).await.unwrap();
+        assert_eq!(v.status, JobStatus::Cancelled);
+        assert_eq!(v.progress, Some(JobProgress { step: 1, total: 5 }));
+
+        drop(tx); // gate closed: remaining jobs run without blocking
+        assert_eq!(q.wait(&next).await.unwrap().status, JobStatus::Succeeded);
+        assert_eq!(*fake.order.lock().unwrap(), vec!["r", "n"]);
+        assert_eq!(q.cancel(&next).err(), Some(CancelError::AlreadyFinished(JobStatus::Succeeded)));
+        assert_eq!(q.cancel("nope").err(), Some(CancelError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn purges_after_ttl_and_caps_finished_jobs() {
+        let fake = Arc::new(Fake { order: Mutex::new(vec![]), gate: None });
+        let q = JobQueue::start(fake, QueueLimits { max_finished: 2, ..limits(16) });
+        let ids: Vec<_> = ["a", "b", "c"].iter().map(|p| q.submit(job(p)).unwrap().0).collect();
+        for id in &ids {
+            q.wait(id).await;
+        }
+        // Cap: only the 2 most recent finished jobs are kept.
+        assert!(q.get(&ids[0]).is_none());
+        assert!(q.get(&ids[1]).is_some());
+        q.purge_expired_at(Instant::now());
+        assert!(q.get(&ids[2]).is_some(), "not expired yet");
+        q.purge_expired_at(Instant::now() + Duration::from_secs(61));
+        assert!(q.get(&ids[1]).is_none() && q.get(&ids[2]).is_none());
+    }
+}

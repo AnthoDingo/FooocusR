@@ -65,6 +65,36 @@ pub struct Config {
     /// Max POST requests per minute per API key (or per IP); 0 = unlimited.
     #[serde(default = "default_rate_limit")]
     pub rate_limit_per_minute: u32,
+
+    // Job queue
+    /// Number of generations running at the same time (default 1).
+    #[serde(default = "default_max_concurrent_jobs")]
+    pub max_concurrent_jobs: usize,
+    /// Maximum number of queued (not yet running) jobs; beyond that requests get 429.
+    #[serde(default = "default_max_queue_size")]
+    pub max_queue_size: usize,
+    /// Seconds a finished job (and its images) is kept in memory.
+    #[serde(default = "default_job_ttl_secs")]
+    pub job_ttl_secs: u64,
+    /// Maximum number of finished jobs kept in memory (oldest purged first).
+    #[serde(default = "default_max_finished_jobs")]
+    pub max_finished_jobs: usize,
+}
+
+fn default_max_concurrent_jobs() -> usize {
+    1
+}
+
+fn default_max_queue_size() -> usize {
+    16
+}
+
+fn default_job_ttl_secs() -> u64 {
+    3600
+}
+
+fn default_max_finished_jobs() -> usize {
+    64
 }
 
 fn default_rate_limit() -> u32 {
@@ -106,6 +136,10 @@ impl Default for Config {
             api_keys: Vec::new(),
             cors_allowed_origins: Vec::new(),
             rate_limit_per_minute: default_rate_limit(),
+            max_concurrent_jobs: default_max_concurrent_jobs(),
+            max_queue_size: default_max_queue_size(),
+            job_ttl_secs: default_job_ttl_secs(),
+            max_finished_jobs: default_max_finished_jobs(),
         }
     }
 }

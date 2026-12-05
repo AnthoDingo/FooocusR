@@ -18,7 +18,11 @@ servers:
 paths:
   /images/generations:
     post:
-      summary: Generate images from a prompt.
+      summary: Generate images from a prompt (synchronous).
+      description: >
+        OpenAI-compatible. The request goes through the same job queue as
+        POST /jobs and the connection stays open until the job finishes; closing
+        the connection cancels the job. Prefer POST /jobs for long generations.
       operationId: generateImages
       requestBody:
         required: true
@@ -41,12 +45,86 @@ paths:
                 type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The job was cancelled (DELETE /jobs/{id}).
         '413':
           description: Request body larger than 64 KiB.
         '429':
-          $ref: '#/components/responses/RateLimited'
+          description: Rate limit exceeded (JSON error, Retry-After header) or job queue full (text).
         '500':
           description: Internal server error
+  /jobs:
+    post:
+      summary: Queue an asynchronous generation job.
+      operationId: submitJob
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerationRequest'
+      responses:
+        '202':
+          description: Job accepted. Poll GET /jobs/{id} (also in the Location header).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [queued]
+                  position:
+                    type: integer
+                    description: 1-based position in the queue.
+                required: [id, status, position]
+        '400':
+          description: Invalid request (unknown style, invalid size or n).
+          content:
+            text/plain:
+              schema:
+                type: string
+        '429':
+          $ref: '#/components/responses/QueueFull'
+  /jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get the status, progress and result of a job.
+      description: Finished jobs are kept for `job_ttl_secs` (default 3600) and at most `max_finished_jobs`.
+      operationId: getJob
+      responses:
+        '200':
+          description: Job state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '404':
+          description: Unknown or expired job.
+    delete:
+      summary: Cancel a job.
+      description: >
+        A queued job is cancelled immediately; a running job is flagged and stops
+        at its next diffusion step (status stays "running" until then).
+      operationId: cancelJob
+      responses:
+        '200':
+          description: Job state after the cancellation request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '404':
+          description: Unknown or expired job.
+        '409':
+          description: The job already succeeded or failed.
   /styles:
     get:
       summary: List available styles (built-in and user-defined).
@@ -94,6 +172,13 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    QueueFull:
+      description: >
+        The job queue is full (`max_queue_size` jobs waiting, default 16). Retry later.
+      content:
+        text/plain:
+          schema:
+            type: string
   schemas:
     Error:
       type: object
@@ -106,6 +191,37 @@ components:
             type:
               type: string
               enum: [unauthorized, rate_limited]
+    Job:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed, cancelled]
+        position:
+          type: integer
+          description: 1-based queue position (queued jobs only).
+        progress:
+          type: object
+          description: Diffusion steps completed over all n images.
+          properties:
+            step:
+              type: integer
+            total:
+              type: integer
+        result:
+          $ref: '#/components/schemas/GenerationResponse'
+        error:
+          type: string
+          description: Error message (failed / cancelled jobs).
+        created_at:
+          type: integer
+          description: Unix timestamp (seconds).
+        finished_at:
+          type: integer
+          description: Unix timestamp (seconds).
+      required: [id, status, created_at]
     GenerationRequest:
       type: object
       properties:

@@ -33,6 +33,18 @@ pub fn seeded_noise(seed: u64, shape: (usize, usize, usize, usize), device: &Dev
     Ok(Tensor::from_vec(data, shape, device)?)
 }
 
+/// Erreur renvoyée quand une génération est annulée via le callback de progression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("generation cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
 pub struct DiffusionPipeline {
     pub unet: UNet,
     pub clip: CLIP,
@@ -96,7 +108,19 @@ impl DiffusionPipeline {
     }
 
     /// Génère une image ; renvoie (tenseur u8 [1, 3, H, W], graine utilisée).
+    #[allow(dead_code)] // API publique conservée (tests, autres appelants)
     pub fn generate(&self, params: &GenerationParams) -> anyhow::Result<(Tensor, u64)> {
+        self.generate_with_progress(params, &|_, _| true)
+    }
+
+    /// Comme `generate`, mais appelle `progress(step, total)` avant chaque étape
+    /// (step = étapes terminées) puis à la fin ; si le callback renvoie `false`,
+    /// la génération s'arrête avec une erreur [`Cancelled`].
+    pub fn generate_with_progress(
+        &self,
+        params: &GenerationParams,
+        progress: &dyn Fn(usize, usize) -> bool,
+    ) -> anyhow::Result<(Tensor, u64)> {
         let steps = params.steps.unwrap_or(self.config.default_steps).max(1) as usize;
         let cfg_scale = params.cfg.unwrap_or(self.config.default_cfg_scale) as f64;
         let (native_w, native_h) = self.resolution();
@@ -130,6 +154,9 @@ impl DiffusionPipeline {
 
         let timesteps = scheduler.timesteps().to_vec();
         for (i, &t) in timesteps.iter().enumerate() {
+            if !progress(i, timesteps.len()) {
+                return Err(Cancelled.into());
+            }
             log::info!("step {}/{} (t={})", i + 1, timesteps.len(), t);
             let input = Tensor::cat(&[&latents, &latents], 0)?;
             let input = scheduler.scale_model_input(input, t)?;
@@ -143,6 +170,9 @@ impl DiffusionPipeline {
             latents = scheduler.step(&noise_pred, t, &latents)?;
         }
 
+        if !progress(timesteps.len(), timesteps.len()) {
+            return Err(Cancelled.into());
+        }
         let image = self.vae.decode(&latents)?;
         debug_assert_eq!(image.dim(D::Minus1)?, w);
         Ok((image, seed))
