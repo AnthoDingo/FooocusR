@@ -93,7 +93,7 @@ pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> a
             .route("/swagger.yaml", get(get_swagger_spec))
             .route("/docs", get(get_swagger_ui));
     }
-    let app = app.layer(tower_http::cors::CorsLayer::permissive());
+    let app = crate::security::apply(app, crate::security::shared(&config));
 
     let addr = format!("{}:{}", config.api_addr, config.api_port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -101,7 +101,7 @@ pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> a
     if config.enable_swagger {
         println!("Swagger UI available at http://{}/docs", addr);
     }
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -145,6 +145,8 @@ pub async fn handle_generation(
     Json(payload): Json<GenerationRequest>,
 ) -> Result<Json<GenerationResponse>, (StatusCode, String)> {
     let bad = |m: String| (StatusCode::BAD_REQUEST, m);
+    crate::security::validate_prompt("prompt", &payload.prompt).map_err(bad)?;
+    crate::security::validate_prompt("negative_prompt", payload.negative_prompt.as_deref().unwrap_or("")).map_err(bad)?;
     let n = payload.n.unwrap_or(1);
     if !(1..=MAX_N).contains(&n) {
         return Err(bad(format!("n must be between 1 and {}, got {}", MAX_N, n)));

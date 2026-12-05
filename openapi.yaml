@@ -1,8 +1,18 @@
 openapi: 3.0.3
 info:
   title: Fooocus Rust API
-  description: OpenAI-compatible API for image generation.
+  description: >
+    OpenAI-compatible API for image generation.
+    The server binds to 127.0.0.1 by default; use `--api-addr 0.0.0.0` (or `api_addr` in
+    config.json) to expose it, ideally together with API keys.
+    When `api_keys` (or the FOOOCUSR_API_KEYS env var) is set, every /v1 endpoint requires
+    `Authorization: Bearer <key>` or `X-API-Key: <key>`. POST requests are rate-limited per
+    key (or per IP) to `rate_limit_per_minute` (default 30). JSON bodies are limited to 64 KiB,
+    prompts to 2000 characters. /docs and /swagger.yaml stay public.
   version: 1.0.0
+security:
+  - bearerAuth: []
+  - apiKeyHeader: []
 servers:
   - url: http://localhost:8080/v1
 paths:
@@ -24,11 +34,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/GenerationResponse'
         '400':
-          description: Invalid request (unknown style, invalid size or n).
+          description: Invalid request (unknown style, invalid size or n, prompt longer than 2000 characters).
           content:
             text/plain:
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: Request body larger than 64 KiB.
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: Internal server error
   /styles:
@@ -44,8 +60,52 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Style'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: "API key sent as `Authorization: Bearer <key>`."
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  responses:
+    Unauthorized:
+      description: Missing or invalid API key.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+              enum: [unauthorized, rate_limited]
     GenerationRequest:
       type: object
       properties:

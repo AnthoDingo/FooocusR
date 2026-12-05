@@ -53,6 +53,22 @@ pub struct Config {
     /// Enable prompt expansion by default (requests may override).
     #[serde(default)]
     pub prompt_expansion: bool,
+
+    // Security
+    /// API keys; if non-empty, /v1/* and the UI's /api/* require one.
+    /// Overridden by the FOOOCUSR_API_KEYS env var (comma-separated).
+    #[serde(default)]
+    pub api_keys: Vec<String>,
+    /// Allowed CORS origins; empty = no CORS (same-origin only), "*" = any.
+    #[serde(default)]
+    pub cors_allowed_origins: Vec<String>,
+    /// Max POST requests per minute per API key (or per IP); 0 = unlimited.
+    #[serde(default = "default_rate_limit")]
+    pub rate_limit_per_minute: u32,
+}
+
+fn default_rate_limit() -> u32 {
+    30
 }
 
 fn default_scheduler() -> String {
@@ -79,14 +95,17 @@ impl Default for Config {
             scheduler: default_scheduler(),
             default_width: 0,
             default_height: 0,
-            api_addr: "0.0.0.0".to_string(),
+            api_addr: "127.0.0.1".to_string(),
             api_port: 8080,
-            ui_addr: "0.0.0.0".to_string(),
+            ui_addr: "127.0.0.1".to_string(),
             ui_port: 7860,
             disable_ui: false,
             enable_swagger: false,
             styles_dir: None,
             prompt_expansion: false,
+            api_keys: Vec::new(),
+            cors_allowed_origins: Vec::new(),
+            rate_limit_per_minute: default_rate_limit(),
         }
     }
 }

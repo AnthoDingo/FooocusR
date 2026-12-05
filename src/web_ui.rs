@@ -14,11 +14,12 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, config: Config) 
         .route("/api/generate", post(crate::api::handle_generation))
         .route("/api/styles", get(crate::api::list_styles))
         .with_state(pipeline);
+    let app = crate::security::apply(app, crate::security::shared(&config));
 
     let addr = format!("{}:{}", config.ui_addr, config.ui_port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("Web UI running on http://{}", addr);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -29,6 +30,8 @@ async fn handler() -> Html<&'static str> {
 <head><title>Fooocus Rust</title></head>
 <body>
     <h1>Fooocus Rust Web UI</h1>
+    <div><label>API key <input type="password" id="apikey" placeholder="only if the server requires one" size="40"></label>
+        <button onclick="saveKey()">Save</button></div>
     <div><textarea id="prompt" rows="3" cols="60" placeholder="Enter prompt"></textarea></div>
     <div><textarea id="negative_prompt" rows="2" cols="60" placeholder="Negative prompt (optional)"></textarea></div>
     <div>
@@ -43,14 +46,32 @@ async fn handler() -> Html<&'static str> {
     <pre id="result"></pre>
     <div id="images"></div>
     <script>
-        fetch('/api/styles').then(r => r.json()).then(list => {
+        // API key kept in localStorage and sent as a Bearer token.
+        document.getElementById('apikey').value = localStorage.getItem('fooocusr_api_key') || '';
+        function authHeaders(extra) {
+            const h = Object.assign({}, extra || {});
+            const k = localStorage.getItem('fooocusr_api_key');
+            if (k) h['Authorization'] = 'Bearer ' + k;
+            return h;
+        }
+        function saveKey() {
+            const k = document.getElementById('apikey').value.trim();
+            if (k) localStorage.setItem('fooocusr_api_key', k); else localStorage.removeItem('fooocusr_api_key');
+            loadStyles();
+        }
+        function loadStyles() { fetch('/api/styles', {headers: authHeaders()}).then(r => {
+            if (r.status === 401) { document.getElementById('result').textContent = 'API key required (401)'; return []; }
+            return r.json();
+        }).then(list => {
             const sel = document.getElementById('styles');
+            sel.innerHTML = '';
             for (const s of list) {
                 const o = document.createElement('option');
                 o.value = s.name; o.textContent = s.name; o.title = s.prompt;
                 sel.appendChild(o);
             }
-        });
+        }); }
+        loadStyles();
         async function generate() {
             const val = id => document.getElementById(id).value;
             const body = {
@@ -77,7 +98,7 @@ async fn handler() -> Html<&'static str> {
             try {
                 const response = await fetch('/api/generate', {
                     method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
+                    headers: authHeaders({'Content-Type': 'application/json'}),
                     body: json
                 });
                 const text = await response.text();

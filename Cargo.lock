@@ -676,6 +676,7 @@ dependencies = [
  "serde_json",
  "tokenizers",
  "tokio",
+ "tower",
  "tower-http",
 ]
 

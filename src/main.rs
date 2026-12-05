@@ -7,6 +7,7 @@ mod core;
 mod models;
 mod pipeline;
 mod prompt_expansion;
+mod security;
 mod styles;
 mod utils;
 mod web_ui;
@@ -33,21 +34,21 @@ struct Args {
     #[arg(short, long, default_value_t = false)]
     disable_ui: bool,
 
-    /// API Listen Address
-    #[arg(long, default_value = "0.0.0.0")]
-    api_addr: String,
+    /// API listen address (default from config: 127.0.0.1; use 0.0.0.0 to expose)
+    #[arg(long)]
+    api_addr: Option<String>,
 
     /// API Port
-    #[arg(long, default_value_t = 8080)]
-    api_port: u16,
+    #[arg(long)]
+    api_port: Option<u16>,
 
-    /// UI Listen Address
-    #[arg(long, default_value = "0.0.0.0")]
-    ui_addr: String,
+    /// UI listen address (default from config: 127.0.0.1; use 0.0.0.0 to expose)
+    #[arg(long)]
+    ui_addr: Option<String>,
 
     /// UI Port
-    #[arg(long, default_value_t = 7860)]
-    ui_port: u16,
+    #[arg(long)]
+    ui_port: Option<u16>,
 
     /// Enable Swagger documentation
     #[arg(long, default_value_t = false)]
@@ -72,16 +73,26 @@ async fn main() -> anyhow::Result<()> {
     }
     config.disable_ui |= args.disable_ui;
     config.enable_swagger |= args.enable_swagger;
-    config.api_addr = args.api_addr;
-    config.api_port = args.api_port;
-    config.ui_addr = args.ui_addr;
-    config.ui_port = args.ui_port;
+    if let Some(a) = args.api_addr {
+        config.api_addr = a;
+    }
+    if let Some(p) = args.api_port {
+        config.api_port = p;
+    }
+    if let Some(a) = args.ui_addr {
+        config.ui_addr = a;
+    }
+    if let Some(p) = args.ui_port {
+        config.ui_port = p;
+    }
 
     println!("--- Fooocus Rust Engine ---");
     println!("Models: {:?}", config.models_dir);
     println!("Steps: {}", config.default_steps);
     println!("CFG: {}", config.default_cfg_scale);
     println!("Disable UI: {}", config.disable_ui);
+
+    security::log_startup_warnings(&config);
 
     styles::init(&config);
     prompt_expansion::set_enabled_by_default(config.prompt_expansion);
