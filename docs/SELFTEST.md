@@ -1,0 +1,100 @@
+# Auto-test de FooocusR (`--self-test`)
+
+L'auto-test vérifie en une commande que votre build fonctionne sur votre machine :
+détection du GPU, petit calcul sur le GPU comparé au CPU, puis une courte génération d'image.
+Il ne démarre ni l'API ni l'interface web.
+
+## 1. Télécharger le bon zip
+
+Sur la page GitHub du projet, onglet **Releases**, prenez la dernière **pre-release**
+(`vX.Y.Z-pre.N`) et téléchargez l'archive adaptée :
+
+| Fichier | Pour qui |
+|---|---|
+| `fooocusr-windows-x64.zip` | CPU uniquement (lent, sert de référence) |
+| `fooocusr-windows-x64-cuda12.zip` | GPU NVIDIA, CUDA **12.x** (driver ≥ 550 recommandé) |
+| `fooocusr-windows-x64-cuda13.zip` | GPU NVIDIA, CUDA **13.x** (driver très récent requis) |
+
+Les builds CUDA ciblent les GPU **Ampere (RTX 30xx, A-series) ou plus récents** (sm_80).
+Un GPU plus ancien (RTX 20xx, GTX 10xx...) produira l'erreur `no kernel image is available`.
+
+Dézippez dans un dossier, par exemple `C:\fooocusr\`.
+
+## 2. Installer le runtime CUDA correspondant
+
+Le zip **ne contient pas** les DLL CUDA (`cudart`, `cublas`, `curand`, `nvrtc`).
+Il faut installer le **CUDA Toolkit de la même version majeure** que le zip :
+
+- zip `cuda12` → CUDA Toolkit **12.x** (https://developer.nvidia.com/cuda-12-4-1-download-archive)
+- zip `cuda13` → CUDA Toolkit **13.x** (https://developer.nvidia.com/cuda-downloads)
+
+L'installeur ajoute `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\vXX.Y\bin` au `PATH`
+(ouvrez un **nouveau** terminal après l'installation). Vérifiez aussi le driver avec `nvidia-smi`.
+
+## 3. Placer les poids
+
+Indiquez le dossier des modèles avec `--models-dir` (ou `models_dir` dans `config.json`).
+Arborescence attendue (format safetensors) :
+
+Stable Diffusion 1.5 / 2.1 (`"sd_version": "v1.5"` ou `"v2.1"`) :
+
+```
+models\
+  unet.safetensors
+  vae.safetensors
+  clip\tokenizer.json
+  clip\model.safetensors
+```
+
+SDXL / SDXL Turbo (`"sd_version": "xl"` ou `"xl_turbo"`) : même chose **plus** le second encodeur :
+
+```
+  clip2\tokenizer.json
+  clip2\model.safetensors
+```
+
+La version se règle dans `config.json` (créé au premier lancement dans le dossier courant).
+Sans poids, l'auto-test vérifie quand même le GPU (code de sortie 2).
+
+## 4. Lancer l'auto-test
+
+Dans un terminal (PowerShell) ouvert dans le dossier de `fooocusr.exe` :
+
+```powershell
+.\fooocusr.exe --self-test --models-dir C:\chemin\vers\models
+```
+
+Options :
+
+- `--self-test-steps N` : nombre d'étapes (défaut 8) ;
+- `--self-test-size N` : taille carrée en pixels, multiple de 64 (défaut : 512 pour v1.5 /
+  xl_turbo, 768 pour v2.1, 1024 pour xl).
+
+Le test utilise une graine fixe (1234). Pour plus de détails, ajoutez `$env:RUST_LOG="info"`.
+
+Codes de sortie (`echo $LASTEXITCODE`) :
+
+| Code | Signification |
+|---|---|
+| 0 | Tout est OK (GPU + génération + image valide) |
+| 1 | Échec (GPU inutilisable, calcul faux, génération en erreur, image noire/NaN/constante) |
+| 2 | GPU OK mais poids absents : génération non testée |
+
+## 5. Ce qu'il faut renvoyer
+
+À côté de `fooocusr.exe`, l'auto-test écrit :
+
+- `selftest-report.txt` : **le rapport à renvoyer** (version, build CUDA, GPU détecté, temps
+  de chargement, temps par étape, résultat) ;
+- `selftest.png` : l'image générée (une pomme rouge sur une table), à joindre si possible.
+
+Merci d'ajouter aussi la sortie de `nvidia-smi` (modèle du GPU, version du driver) et, en cas
+d'échec, tout le texte affiché dans le terminal.
+
+## Erreurs fréquentes
+
+- **DLL introuvable / `cublas64_12.dll` / `nvrtc`** : CUDA Toolkit non installé, mauvaise
+  version majeure, ou terminal ouvert avant l'installation.
+- **`no kernel image is available`** : GPU antérieur à Ampere (non supporté par ces builds).
+- **Erreur de driver / `CUDA_ERROR_INSUFFICIENT_DRIVER`** : mettre à jour le driver NVIDIA.
+- **Mémoire insuffisante (`out of memory`)** : réduire `--self-test-size` (ex. 512 pour SDXL).

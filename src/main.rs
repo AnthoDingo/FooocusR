@@ -7,6 +7,7 @@ mod core;
 mod models;
 mod pipeline;
 mod prompt_expansion;
+mod selftest;
 mod styles;
 mod utils;
 mod web_ui;
@@ -52,12 +53,29 @@ struct Args {
     /// Enable Swagger documentation
     #[arg(long, default_value_t = false)]
     enable_swagger: bool,
+
+    /// Auto-test (GPU + courte génération) puis sortie, sans démarrer les serveurs.
+    /// Codes : 0 = OK, 1 = échec, 2 = appareil OK mais poids absents. Voir docs/SELFTEST.md.
+    #[arg(long, default_value_t = false)]
+    self_test: bool,
+
+    /// Nombre d'étapes de l'auto-test
+    #[arg(long, default_value_t = 8)]
+    self_test_steps: u32,
+
+    /// Taille (carrée, multiple de 64) de l'image de l'auto-test ; défaut = résolution native
+    #[arg(long)]
+    self_test_size: Option<u32>,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    env_logger::init();
     let args = Args::parse();
+    if args.self_test {
+        selftest::init_logger();
+    } else {
+        env_logger::init();
+    }
 
     // Configuration : fichier config.json, surchargée par la ligne de commande.
     let mut config = load_or_create_config()?;
@@ -76,6 +94,12 @@ async fn main() -> anyhow::Result<()> {
     config.api_port = args.api_port;
     config.ui_addr = args.ui_addr;
     config.ui_port = args.ui_port;
+
+    if args.self_test {
+        let opts = selftest::Options { steps: args.self_test_steps, size: args.self_test_size };
+        let code = tokio::task::spawn_blocking(move || selftest::run(&config, &opts)).await?;
+        std::process::exit(code);
+    }
 
     println!("--- Fooocus Rust Engine ---");
     println!("Models: {:?}", config.models_dir);
