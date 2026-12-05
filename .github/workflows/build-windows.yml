@@ -77,6 +77,9 @@ jobs:
 
     - name: Build
       shell: pwsh
+      env:
+        # Lue par `fooocusr --self-test` (option_env!) pour indiquer le CUDA attendu
+        FOOOCUSR_CUDA_VERSION: ${{ matrix.cuda }}
       run: cargo build --release --locked ${{ matrix.features }}
 
     - name: Test
@@ -89,6 +92,8 @@ jobs:
         New-Item -ItemType Directory -Force -Path dist/fooocusr | Out-Null
         Copy-Item target/release/fooocusr.exe dist/fooocusr/
         Copy-Item openapi.yaml dist/fooocusr/
+        New-Item -ItemType Directory -Force -Path dist/fooocusr/docs | Out-Null
+        Copy-Item docs/SELFTEST.md dist/fooocusr/docs/
         Compress-Archive -Path dist/fooocusr/* -DestinationPath dist/${{ matrix.artifact }}.zip -Force
 
     - name: Upload build artifacts
