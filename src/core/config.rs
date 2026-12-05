@@ -53,6 +53,14 @@ pub struct Config {
     /// Enable prompt expansion by default (requests may override).
     #[serde(default)]
     pub prompt_expansion: bool,
+
+    /// Write each generated PNG to output_dir/YYYY-MM-DD/<timestamp>_<seed>.png.
+    #[serde(default = "default_true")]
+    pub save_outputs: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_scheduler() -> String {
@@ -87,6 +95,7 @@ impl Default for Config {
             enable_swagger: false,
             styles_dir: None,
             prompt_expansion: false,
+            save_outputs: true,
         }
     }
 }

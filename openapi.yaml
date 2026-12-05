@@ -44,8 +44,70 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Style'
+  /health:
+    servers:
+      - url: http://localhost:8080
+    get:
+      summary: Liveness probe (always 200 while the process serves HTTP).
+      operationId: health
+      responses:
+        '200':
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+  /ready:
+    servers:
+      - url: http://localhost:8080
+    get:
+      summary: Readiness probe (200 once models are loaded, 503 otherwise).
+      operationId: ready
+      responses:
+        '200':
+          description: Models loaded, ready to serve generations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: Models still loading
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
 components:
   schemas:
+    ReadyResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ready, loading]
+        uptime_seconds:
+          type: integer
+          description: Seconds since process start.
+        version:
+          type: string
+          description: Server (crate) version.
+        model:
+          type: object
+          description: Present once models are loaded.
+          properties:
+            sd_version:
+              type: string
+              example: v1.5
+            device:
+              type: string
+              example: Cpu
+            dtype:
+              type: string
+              example: F16
+      required: [status, uptime_seconds, version]
     GenerationRequest:
       type: object
       properties:

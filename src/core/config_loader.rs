@@ -12,11 +12,11 @@ pub fn load_or_create_config() -> anyhow::Result<Config> {
     if path.exists() {
         let content = fs::read_to_string(&path).context("Failed to read config file")?;
         let config: Config = serde_json::from_str(&content).context("Failed to parse config file")?;
-        println!("Loaded configuration from {}", CONFIG_FILE);
+        log::info!("Loaded configuration from {}", CONFIG_FILE);
         return Ok(config);
     }
 
-    println!("No config file found. Detecting hardware and creating default config...");
+    log::info!("No config file found. Detecting hardware and creating default config...");
     
     // Detection logic
     let mut config = Config::default();
@@ -33,6 +33,6 @@ pub fn load_or_create_config() -> anyhow::Result<Config> {
     let content = serde_json::to_string_pretty(&config).context("Failed to serialize config")?;
     fs::write(&path, content).context("Failed to write config file")?;
     
-    println!("Configuration saved to {}", CONFIG_FILE);
+    log::info!("Configuration saved to {}", CONFIG_FILE);
     Ok(config)
 }

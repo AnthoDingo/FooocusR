@@ -82,11 +82,16 @@ pub struct ImageData {
     pub seed: u64,
 }
 
-pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> anyhow::Result<()> {
+pub async fn start_server(
+    pipeline: Arc<DiffusionPipeline>,
+    config: Config,
+    health: Arc<crate::health::HealthState>,
+) -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/v1/images/generations", post(handle_generation))
         .route("/v1/styles", get(list_styles))
-        .with_state(pipeline);
+        .with_state(pipeline)
+        .merge(crate::health::router(health));
 
     if config.enable_swagger {
         app = app
@@ -97,11 +102,12 @@ pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> a
 
     let addr = format!("{}:{}", config.api_addr, config.api_port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("API Server running on http://{}", addr);
+    log::info!("API Server running on http://{}", addr);
     if config.enable_swagger {
-        println!("Swagger UI available at http://{}/docs", addr);
+        log::info!("Swagger UI available at http://{}/docs", addr);
     }
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app).with_graceful_shutdown(crate::shutdown::signal()).await?;
+    log::info!("API server stopped");
     Ok(())
 }
 
@@ -176,15 +182,17 @@ pub async fn handle_generation(
         crate::models::sd::SchedulerKind::parse(s).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     }
 
-    println!(
-        "API Request received: Prompt='{}', Negative='{}', Style='{}', Size={}x{}, n={}, Steps={:?}, CFG={:?}, Seed={}",
-        prompt, negative_prompt, style, width, height, n, steps, cfg, base_seed
+    log::info!(
+        "Generation request: size={}x{} n={} steps={:?} cfg={:?} seed={} styles=[{}] prompt_chars={}",
+        width, height, n, steps, cfg, base_seed, style, prompt.chars().count()
     );
+    log::debug!("Prompt='{}' Negative='{}'", prompt, negative_prompt);
 
     // La generation est bloquante (calcul intensif) : on la sort du runtime async.
     let p = Arc::clone(&pipeline);
     let pr = prompt.clone();
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(Vec<u8>, u64)>> {
+        let conf = &p.config;
         (0..n as u64)
             .map(|i| {
                 let params = GenerationParams {
@@ -198,7 +206,27 @@ pub async fn handle_generation(
                     scheduler: scheduler.clone(),
                 };
                 let (image, seed) = p.generate(&params)?;
-                Ok((crate::utils::tensor_to_png(&image)?, seed))
+                let meta = crate::storage::ImageMetadata {
+                    prompt: pr.clone(),
+                    negative_prompt: negative_prompt.clone(),
+                    styles: style_names.clone(),
+                    seed,
+                    steps: steps.unwrap_or(conf.default_steps).max(1),
+                    cfg: cfg.unwrap_or(conf.default_cfg_scale),
+                    scheduler: scheduler.clone().unwrap_or_else(|| conf.scheduler.clone()),
+                    width,
+                    height,
+                    sd_version: conf.sd_version.clone(),
+                };
+                let png = crate::utils::tensor_to_png_with_metadata(&image, &meta.to_pairs())?;
+                if conf.save_outputs {
+                    // Un échec d'écriture ne fait pas échouer la requête.
+                    match crate::storage::save_png(&conf.output_dir, seed, &png) {
+                        Ok(path) => log::info!("Saved {}", path.display()),
+                        Err(e) => log::error!("Could not save image to {:?}: {:#}", conf.output_dir, e),
+                    }
+                }
+                Ok((png, seed))
             })
             .collect()
     })
@@ -219,7 +247,7 @@ pub async fn handle_generation(
             Ok(Json(GenerationResponse { data, created }))
         }
         Err(e) => {
-            eprintln!("Error during generation: {:?}", e);
+            log::error!("Error during generation: {:#}", e);
             Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Internal Server Error: {}", e)))
         }
     }

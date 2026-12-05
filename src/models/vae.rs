@@ -16,7 +16,7 @@ pub struct VAE {
 
 impl VAE {
     pub fn new(weights: &Path, version: SdVersion, device: &Device, dtype: DType) -> Result<Self> {
-        println!("Initializing VAE from {:?}...", weights);
+        log::info!("Initializing VAE from {:?}...", weights);
         let dtype = if version.is_xl() { DType::F32 } else { dtype };
         let model = version.sd_config().build_vae(weights, device, dtype)?;
         Ok(Self { model, scale: version.latent_scale(), dtype })
