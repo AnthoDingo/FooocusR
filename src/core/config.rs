@@ -25,7 +25,7 @@ pub struct Config {
     /// Version Stable Diffusion des poids : "v1.5", "v2.1", "xl" (SDXL 1.0) ou "xl_turbo"
     #[serde(default = "default_sd_version")]
     pub sd_version: String,
-    /// Échantillonneur par défaut : "euler_a" (défaut) ou "ddim"
+    /// Échantillonneur par défaut : "dpmpp_2m_karras" (défaut), "euler_a" ou "ddim"
     #[serde(default = "default_scheduler")]
     pub scheduler: String,
 
@@ -56,7 +56,7 @@ pub struct Config {
 }
 
 fn default_scheduler() -> String {
-    "euler_a".to_string()
+    "dpmpp_2m_karras".to_string()
 }
 
 fn default_sd_version() -> String {

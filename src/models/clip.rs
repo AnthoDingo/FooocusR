@@ -16,10 +16,12 @@ struct TextEncoder {
     model: ClipTextTransformer,
     max_len: usize,
     pad_id: u32,
+    /// Sortie de l'avant-dernière couche (sans layer norm finale) au lieu de la dernière.
+    penultimate: bool,
 }
 
 impl TextEncoder {
-    fn load(model_dir: &Path, config: &ClipConfig, device: &Device, dtype: DType) -> Result<Self> {
+    fn load(model_dir: &Path, config: &ClipConfig, penultimate: bool, device: &Device, dtype: DType) -> Result<Self> {
         let tok_path = model_dir.join("tokenizer.json");
         let tokenizer = Tokenizer::from_file(&tok_path)
             .map_err(|e| anyhow::anyhow!("Erreur lors du chargement du tokenizer {:?}: {}", tok_path, e))?;
@@ -34,7 +36,7 @@ impl TextEncoder {
         let model = build_clip_transformer(config, &weights, device, dtype)
             .with_context(|| format!("Chargement des poids CLIP {:?}", weights))?;
 
-        Ok(Self { tokenizer, model, max_len: config.max_position_embeddings, pad_id })
+        Ok(Self { tokenizer, model, max_len: config.max_position_embeddings, pad_id, penultimate })
     }
 
     fn encode(&self, prompt: &str, device: &Device) -> Result<Tensor> {
@@ -51,6 +53,10 @@ impl TextEncoder {
         ids.resize(self.max_len, self.pad_id);
 
         let input = Tensor::new(ids.as_slice(), device)?.unsqueeze(0)?;
+        if self.penultimate {
+            let (_, hidden) = self.model.forward_until_encoder_layer(&input, usize::MAX, -2)?;
+            return Ok(hidden);
+        }
         Ok(self.model.forward(&input)?)
     }
 }
@@ -81,19 +87,24 @@ impl CLIP {
         device: &Device,
         dtype: DType,
     ) -> Result<Self> {
-        let mut encoders = vec![TextEncoder::load(model_dir, &version.clip_config(), device, dtype)?];
+        // SDXL a été entraîné sur l'avant-dernière couche des deux encoders (`hidden_states[-2]`
+        // dans diffusers) ; SD 1.5 / 2.1 utilisent la dernière (après layer norm).
+        let penultimate = version.is_xl();
+        let mut encoders = vec![TextEncoder::load(model_dir, &version.clip_config(), penultimate, device, dtype)?];
         if let Some(config2) = version.clip2_config() {
             let dir2 = clip2_dir.context("SDXL nécessite un second text encoder (dossier clip2)")?;
-            encoders.push(TextEncoder::load(dir2, &config2, device, dtype)?);
+            encoders.push(TextEncoder::load(dir2, &config2, penultimate, device, dtype)?);
         }
         Ok(Self { encoders, device: device.clone(), hidden_dim: version.clip_embed_dim() })
     }
 
     /// Transforme le prompt en embeddings [1, 77, hidden_dim].
     ///
-    /// Pour SDXL, seuls les hidden states (dernière couche, après layer norm) des deux encoders
-    /// sont utilisés, comme dans l'exemple candle 0.3 : le UNet de candle 0.3.3 ne prend pas
-    /// en charge le conditionnement additionnel (pooled text embeds + time ids).
+    /// Pour SDXL, les hidden states de l'avant-dernière couche des deux encoders sont
+    /// concaténés (comme diffusers). Le conditionnement additionnel de SDXL (pooled text
+    /// embeds + time ids, `addition_embed_type = "text_time"`) n'est pas transmis : le
+    /// `UNet2DConditionModel` de candle-transformers 0.11 ne l'implémente toujours pas
+    /// (ni poids `add_embedding`, ni entrée correspondante dans `forward`).
     pub fn encode(&self, prompt: &str) -> Result<Tensor> {
         let outputs = self
             .encoders
