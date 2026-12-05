@@ -1,19 +1,24 @@
 use crate::core::config::Config;
+use crate::jobs::JobQueue;
 use crate::pipeline::DiffusionPipeline;
 use axum::{
+    extract::Extension,
     response::Html,
     routing::{get, post},
     Router,
 };
 use std::sync::Arc;
 
-pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> anyhow::Result<()> {
+pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQueue>, config: Config) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(handler))
         // Même logique que l'API OpenAI-compatible
         .route("/api/generate", post(crate::api::handle_generation))
+        .route("/api/jobs", post(crate::api::submit_job))
+        .route("/api/jobs/:id", get(crate::api::get_job).delete(crate::api::cancel_job))
         .route("/api/styles", get(crate::api::list_styles))
-        .with_state(pipeline);
+        .with_state(pipeline)
+        .layer(Extension(jobs));
 
     let addr = format!("{}:{}", config.ui_addr, config.ui_port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -40,6 +45,8 @@ async fn handler() -> Html<&'static str> {
     <div><label>Styles (Ctrl+click for several):<br><select id="styles" multiple size="8"></select></label></div>
     <div><label><input type="checkbox" id="expansion"> Prompt expansion</label></div>
     <button id="go" onclick="generate()">Generate</button>
+    <button id="cancel" onclick="cancelJob()" disabled>Cancel</button>
+    <div><progress id="progress" value="0" max="1" style="width:30em"></progress></div>
     <pre id="result"></pre>
     <div id="images"></div>
     <script>
@@ -71,35 +78,67 @@ async fn handler() -> Html<&'static str> {
                 if (!/^\d+$/.test(seedText)) { result.textContent = 'Invalid seed'; return; }
                 json = json.slice(0, -1) + ',"seed":' + seedText + '}';
             }
-            result.textContent = 'Generating...';
             images.innerHTML = '';
             btn.disabled = true;
+            const prog = document.getElementById('progress');
+            prog.value = 0;
             try {
-                const response = await fetch('/api/generate', {
+                const response = await fetch('/api/jobs', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: json
                 });
                 const text = await response.text();
                 if (!response.ok) { result.textContent = 'Error ' + response.status + ': ' + text; return; }
-                // Extrait les graines sous forme de texte (u64 > 2^53 non représentable en JS).
-                const seeds = [...text.matchAll(/"seed":(\d+)/g)].map(m => m[1]);
-                const data = JSON.parse(text).data;
-                result.textContent = '';
-                data.forEach((img, i) => {
-                    const fig = document.createElement('figure');
-                    const el = document.createElement('img');
-                    el.src = 'data:image/png;base64,' + img.b64_json;
-                    const cap = document.createElement('figcaption');
-                    cap.textContent = 'seed ' + seeds[i];
-                    fig.append(el, cap);
-                    images.append(fig);
-                });
+                currentJob = JSON.parse(text).id;
+                document.getElementById('cancel').disabled = false;
+                // Poll the job until it is finished.
+                while (true) {
+                    const r = await fetch('/api/jobs/' + currentJob);
+                    const t = await r.text();
+                    if (!r.ok) { result.textContent = 'Error ' + r.status + ': ' + t; return; }
+                    const job = JSON.parse(t);
+                    if (job.status === 'queued') {
+                        result.textContent = 'Queued (position ' + job.position + ')';
+                    } else if (job.status === 'running') {
+                        const p = job.progress;
+                        if (p && p.total) { prog.max = p.total; prog.value = p.step; }
+                        result.textContent = 'Running' + (p ? ': step ' + p.step + ' / ' + p.total : '...');
+                    } else if (job.status === 'succeeded') {
+                        prog.value = prog.max;
+                        // Extrait les graines sous forme de texte (u64 > 2^53 non représentable en JS).
+                        const seeds = [...t.matchAll(/"seed":(\d+)/g)].map(m => m[1]);
+                        result.textContent = '';
+                        job.result.data.forEach((img, i) => {
+                            const fig = document.createElement('figure');
+                            const el = document.createElement('img');
+                            el.src = 'data:image/png;base64,' + img.b64_json;
+                            const cap = document.createElement('figcaption');
+                            cap.textContent = 'seed ' + seeds[i];
+                            fig.append(el, cap);
+                            images.append(fig);
+                        });
+                        return;
+                    } else {
+                        result.textContent = job.status === 'cancelled' ? 'Cancelled' : 'Failed: ' + job.error;
+                        return;
+                    }
+                    await new Promise(res => setTimeout(res, 500));
+                }
             } catch (e) {
                 result.textContent = 'Request failed: ' + e;
             } finally {
+                currentJob = null;
                 btn.disabled = false;
+                document.getElementById('cancel').disabled = true;
             }
+        }
+        let currentJob = null;
+        async function cancelJob() {
+            if (!currentJob) return;
+            document.getElementById('cancel').disabled = true;
+            document.getElementById('result').textContent = 'Cancelling...';
+            await fetch('/api/jobs/' + currentJob, {method: 'DELETE'});
         }
     </script>
 </body>

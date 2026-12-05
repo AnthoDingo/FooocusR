@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 mod api;
 mod core;
+mod jobs;
 mod models;
 mod pipeline;
 mod prompt_expansion;
@@ -88,12 +89,18 @@ async fn main() -> anyhow::Result<()> {
 
     let pipeline = Arc::new(DiffusionPipeline::from_config(&config)?);
 
+    // File de jobs : limite le nombre de générations simultanées.
+    let jobs = jobs::JobQueue::start(
+        Arc::new(jobs::PipelineGenerator(Arc::clone(&pipeline))),
+        jobs::QueueLimits::from_config(&config),
+    );
+
     // Serveur API (toujours actif)
-    let api = tokio::spawn(api::start_server(Arc::clone(&pipeline), config.clone()));
+    let api = tokio::spawn(api::start_server(Arc::clone(&pipeline), Arc::clone(&jobs), config.clone()));
 
     // Web UI optionnelle
     let ui = if !config.disable_ui {
-        Some(tokio::spawn(web_ui::start_web_server(Arc::clone(&pipeline), config.clone())))
+        Some(tokio::spawn(web_ui::start_web_server(Arc::clone(&pipeline), Arc::clone(&jobs), config.clone())))
     } else {
         None
     };

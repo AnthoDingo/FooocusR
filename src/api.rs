@@ -6,11 +6,11 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
-use base64::Engine as _;
 use std::sync::Arc;
 use tokio::fs;
-use crate::pipeline::{DiffusionPipeline, GenerationParams};
+use crate::jobs::{CancelError, CancelOnDrop, GenerationJob, JobQueue, JobStatus, SubmitError};
+use crate::pipeline::DiffusionPipeline;
+use axum::extract::{Extension, Path};
 use crate::core::config::Config;
 
 #[derive(Deserialize)]
@@ -67,14 +67,14 @@ pub fn parse_size(size: Option<&SizeParam>, default: (u32, u32)) -> Result<(u32,
     Ok((w, h))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct GenerationResponse {
     pub data: Vec<ImageData>,
     /// Timestamp Unix (secondes), comme l'API OpenAI.
     pub created: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct ImageData {
     pub b64_json: String,
     pub revised_prompt: Option<String>,
@@ -82,11 +82,14 @@ pub struct ImageData {
     pub seed: u64,
 }
 
-pub async fn start_server(pipeline: Arc<DiffusionPipeline>, config: Config) -> anyhow::Result<()> {
+pub async fn start_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQueue>, config: Config) -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/v1/images/generations", post(handle_generation))
+        .route("/v1/jobs", post(submit_job))
+        .route("/v1/jobs/:id", get(get_job).delete(cancel_job))
         .route("/v1/styles", get(list_styles))
-        .with_state(pipeline);
+        .with_state(pipeline)
+        .layer(Extension(jobs));
 
     if config.enable_swagger {
         app = app
@@ -140,10 +143,10 @@ async fn get_swagger_ui() -> impl IntoResponse {
     Html(html)
 }
 
-pub async fn handle_generation(
-    State(pipeline): State<Arc<DiffusionPipeline>>,
-    Json(payload): Json<GenerationRequest>,
-) -> Result<Json<GenerationResponse>, (StatusCode, String)> {
+type ApiError = (StatusCode, String);
+
+/// Validates a request and resolves defaults (400 on invalid input).
+pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> Result<GenerationJob, ApiError> {
     let bad = |m: String| (StatusCode::BAD_REQUEST, m);
     let n = payload.n.unwrap_or(1);
     if !(1..=MAX_N).contains(&n) {
@@ -163,65 +166,96 @@ pub async fn handle_generation(
         prompt = crate::prompt_expansion::default_expander().expand(&prompt, base_seed);
     }
     let style = style_names.join(",");
-    let steps = payload.steps;
-    let cfg = payload.cfg;
     // Négatif utilisateur + négatifs des styles
     let negative_prompt = [payload.negative_prompt.unwrap_or_default(), style_negative]
         .into_iter()
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-    let scheduler = payload.scheduler;
-    if let Some(s) = scheduler.as_deref() {
-        crate::models::sd::SchedulerKind::parse(s).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    if let Some(s) = payload.scheduler.as_deref() {
+        crate::models::sd::SchedulerKind::parse(s).map_err(|e| bad(e.to_string()))?;
     }
 
     println!(
         "API Request received: Prompt='{}', Negative='{}', Style='{}', Size={}x{}, n={}, Steps={:?}, CFG={:?}, Seed={}",
-        prompt, negative_prompt, style, width, height, n, steps, cfg, base_seed
+        prompt, negative_prompt, style, width, height, n, payload.steps, payload.cfg, base_seed
     );
-
-    // La generation est bloquante (calcul intensif) : on la sort du runtime async.
-    let p = Arc::clone(&pipeline);
-    let pr = prompt.clone();
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(Vec<u8>, u64)>> {
-        (0..n as u64)
-            .map(|i| {
-                let params = GenerationParams {
-                    prompt: pr.clone(),
-                    negative_prompt: negative_prompt.clone(),
-                    steps,
-                    cfg,
-                    width: Some(width),
-                    height: Some(height),
-                    seed: Some(base_seed.wrapping_add(i)),
-                    scheduler: scheduler.clone(),
-                };
-                let (image, seed) = p.generate(&params)?;
-                Ok((crate::utils::tensor_to_png(&image)?, seed))
-            })
-            .collect()
+    Ok(GenerationJob {
+        prompt,
+        negative_prompt,
+        steps: payload.steps,
+        cfg: payload.cfg,
+        width,
+        height,
+        base_seed,
+        n,
+        scheduler: payload.scheduler,
     })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Task failed: {}", e)))?;
+}
 
-    match result {
-        Ok(images) => {
-            let created = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let data = images
-                .into_iter()
-                .map(|(png, seed)| ImageData {
-                    b64_json: base64::engine::general_purpose::STANDARD.encode(png),
-                    revised_prompt: Some(prompt.clone()),
-                    seed,
-                })
-                .collect();
-            Ok(Json(GenerationResponse { data, created }))
-        }
-        Err(e) => {
-            eprintln!("Error during generation: {:?}", e);
-            Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Internal Server Error: {}", e)))
-        }
+fn submit_error(e: SubmitError) -> ApiError {
+    (StatusCode::TOO_MANY_REQUESTS, e.to_string())
+}
+
+/// POST /v1/images/generations : synchrone (OpenAI-compatible), passe par la file de jobs.
+pub async fn handle_generation(
+    State(pipeline): State<Arc<DiffusionPipeline>>,
+    Extension(jobs): Extension<Arc<JobQueue>>,
+    Json(payload): Json<GenerationRequest>,
+) -> Result<Json<GenerationResponse>, ApiError> {
+    let job = prepare_job(&pipeline, payload)?;
+    let (id, _) = jobs.submit(job).map_err(submit_error)?;
+    // Si le client se déconnecte, le future est abandonné et le job annulé.
+    let mut guard = CancelOnDrop { queue: &jobs, id: Some(id.clone()) };
+    let view = jobs.wait(&id).await;
+    guard.id = None;
+    let view = view.ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "Job result was purged".to_string()))?;
+    match (view.status, view.result) {
+        (JobStatus::Succeeded, Some(result)) => Ok(Json(result)),
+        (JobStatus::Cancelled, _) => Err((StatusCode::CONFLICT, "Generation was cancelled".into())),
+        _ => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Internal Server Error: {}", view.error.unwrap_or_default()),
+        )),
+    }
+}
+
+/// POST /v1/jobs : met en file une génération, répond 202 immédiatement.
+pub async fn submit_job(
+    State(pipeline): State<Arc<DiffusionPipeline>>,
+    Extension(jobs): Extension<Arc<JobQueue>>,
+    Json(payload): Json<GenerationRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let job = prepare_job(&pipeline, payload)?;
+    let (id, position) = jobs.submit(job).map_err(submit_error)?;
+    let body = serde_json::json!({ "id": id, "status": "queued", "position": position });
+    Ok((StatusCode::ACCEPTED, [(header::LOCATION, format!("/v1/jobs/{}", id))], Json(body)))
+}
+
+fn not_found(id: &str) -> ApiError {
+    (StatusCode::NOT_FOUND, format!("Unknown or expired job '{}'", id))
+}
+
+/// GET /v1/jobs/{id}
+pub async fn get_job(
+    Extension(jobs): Extension<Arc<JobQueue>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::jobs::JobView>, ApiError> {
+    jobs.get(&id).map(Json).ok_or_else(|| not_found(&id))
+}
+
+/// DELETE /v1/jobs/{id} : annule un job en file, ou en cours (à la prochaine étape).
+pub async fn cancel_job(
+    Extension(jobs): Extension<Arc<JobQueue>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::jobs::JobView>, ApiError> {
+    match jobs.cancel(&id) {
+        Ok(v) => Ok(Json(v)),
+        Err(CancelError::NotFound) => Err(not_found(&id)),
+        Err(CancelError::AlreadyFinished(s)) => Err((
+            StatusCode::CONFLICT,
+            format!("Job '{}' already finished ({})", id, format!("{:?}", s).to_lowercase()),
+        )),
     }
 }
 
