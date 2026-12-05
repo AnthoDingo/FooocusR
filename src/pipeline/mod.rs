@@ -21,11 +21,11 @@ pub struct GenerationParams {
     pub height: Option<u32>,
     /// Graine du bruit initial ; `None` => `config.default_seed`, sinon aléatoire.
     pub seed: Option<u64>,
-    /// "ddim" | "euler_a" ; `None` => `config.scheduler`.
+    /// "dpmpp_2m_karras" | "euler_a" | "ddim" ; `None` => `config.scheduler`.
     pub scheduler: Option<String>,
 }
 
-/// Bruit gaussien N(0,1) reproductible (candle 0.3 ne permet pas de fixer la graine de `randn`).
+/// Bruit gaussien N(0,1) reproductible (candle ne permet pas de fixer la graine de `randn` sur CPU).
 pub fn seeded_noise(seed: u64, shape: (usize, usize, usize, usize), device: &Device) -> anyhow::Result<Tensor> {
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let len = shape.0 * shape.1 * shape.2 * shape.3;
@@ -141,7 +141,7 @@ impl DiffusionPipeline {
             w, h, steps, cfg_scale, seed, scheduler_kind
         );
 
-        let scheduler = self.version.build_scheduler(scheduler_kind, steps)?;
+        let mut scheduler = self.version.build_scheduler(scheduler_kind, steps, seed)?;
 
         // Embeddings [uncond ; cond] pour le Classifier-Free Guidance en un seul passage.
         let uncond = self.clip.encode(&params.negative_prompt)?;
@@ -262,7 +262,29 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn generates_an_sdxl_image() -> anyhow::Result<()> {
+    fn generates_with_dpmpp_2m_karras() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS")?);
+        let config = Config { models_dir: dir.clone(), precision: "f32".into(), ..Config::default() };
+        let pipeline = DiffusionPipeline::from_config(&config)?;
+        let params = GenerationParams {
+            prompt: "a red apple on a wooden table, photo".into(),
+            negative_prompt: String::new(),
+            steps: Some(15),
+            cfg: Some(7.5),
+            width: Some(512),
+            height: Some(512),
+            seed: Some(1),
+            scheduler: None, // défaut de la config : dpmpp_2m_karras
+        };
+        let (img, _) = pipeline.generate(&params)?;
+        assert_eq!(img.dims(), &[1, 3, 512, 512]);
+        std::fs::write(dir.join("e2e_dpmpp.png"), crate::utils::tensor_to_png(&img)?)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn generates_an_sdxl_image()-> anyhow::Result<()> {
         let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS_XL")?);
         let config = Config {
             models_dir: dir.clone(),

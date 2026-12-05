@@ -28,7 +28,7 @@ pub struct GenerationRequest {
     pub seed: Option<u64>,
     pub cfg: Option<f32>,
     pub steps: Option<u32>,
-    /// "ddim" | "euler_a" ; `sampler` est accepté comme alias.
+    /// "dpmpp_2m_karras" | "euler_a" | "ddim" ; `sampler` est accepté comme alias.
     #[serde(alias = "sampler")]
     pub scheduler: Option<String>,
 }

@@ -22,19 +22,26 @@ jobs:
             artifact: fooocusr-windows-x64
           # La STL de Visual Studio 2026 (windows-latest) exige CUDA >= 13.4 :
           # CUDA 12.4 se compile avec Visual Studio 2022.
+          # cudarc_version : version d'API CUDA des bindings cudarc (CUDARC_CUDA_VERSION).
+          # cudarc 0.19 (candle 0.11) détecte sinon la version via `nvcc --version` et
+          # échoue pour une version qu'il ne connaît pas : il s'arrête à 13.4 (13040).
+          # Les bindings 13.4 restent valides avec le toolkit 13.5 (même ABI majeure,
+          # DLL *64_13.dll), d'où 13040 pour la variante CUDA 13.5.
           - variant: cuda
             os: windows-2022
             cuda: "12.4.1"
+            cudarc_version: "12040"
             features: "--features cuda"
             artifact: fooocusr-windows-x64-cuda12
           - variant: cuda
             os: windows-latest
             cuda: "13.5.0"
+            cudarc_version: "13040"
             features: "--features cuda"
             artifact: fooocusr-windows-x64-cuda13
 
     env:
-      # Pas de GPU sur le runner : bindgen_cuda (build de candle-kernels) ne peut pas
+      # Pas de GPU sur le runner : cudaforge (build de candle-kernels) ne peut pas
       # interroger nvidia-smi, on fixe donc l'architecture cible (80 = Ampere sm_80 ;
       # le PTX est JIT-compilé par le driver pour les GPU plus récents).
       CUDA_COMPUTE_CAP: "80"
@@ -55,6 +62,7 @@ jobs:
         python .github/scripts/install_cuda.py ${{ matrix.cuda }} $root windows-x86_64
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         "CUDA_PATH=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "CUDARC_CUDA_VERSION=${{ matrix.cudarc_version }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
         & "$root\bin\nvcc.exe" --version
 

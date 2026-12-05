@@ -342,10 +342,11 @@ components:
           description: Number of diffusion steps.
         scheduler:
           type: string
-          enum: [euler_a, ddim]
+          enum: [dpmpp_2m_karras, euler_a, ddim]
           description: >-
             Sampler/scheduler (alias field name `sampler`). Defaults to the server
-            config (`euler_a`). euler_a is stochastic and not reproducible on CPU.
+            config (`dpmpp_2m_karras`, deterministic). euler_a is stochastic, but its
+            noise is drawn from the request seed, so it is reproducible as well.
       required:
         - prompt
     GenerationResponse:

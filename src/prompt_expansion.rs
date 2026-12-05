@@ -5,7 +5,7 @@
 //! [`WordBankExpander`]: it picks tags from original word banks, chosen by
 //! keywords found in the prompt and a seed (same prompt + seed => same output).
 //!
-//! Future work — GPT-2 expander: candle-transformers 0.3.3 ships no GPT-2
+//! Future work — GPT-2 expander: candle-transformers (0.3.3, still true in 0.11.1) ships no GPT-2
 //! model. `bigcode.rs` (GPTBigCode) is the closest architecture
 //! (learned positions, fused `c_attn`, `multi_query: false` gives MHA), but
 //! HF GPT-2 checkpoints store Conv1D weights transposed and use different

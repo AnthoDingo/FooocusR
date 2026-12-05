@@ -1,4 +1,5 @@
 pub mod clip;
+pub mod samplers;
 pub mod sd;
 pub mod unet;
 pub mod vae;

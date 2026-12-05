@@ -1,20 +1,27 @@
 //! Paramètres des versions Stable Diffusion supportées.
+use crate::models::samplers::{KSampler, Method};
 use candle_transformers::models::stable_diffusion::{
-    clip, ddim::DDIMSchedulerConfig, euler_ancestral_discrete::EulerAncestralDiscreteSchedulerConfig,
+    clip,
+    ddim::DDIMSchedulerConfig,
     schedulers::{PredictionType, Scheduler, SchedulerConfig, TimestepSpacing},
     StableDiffusionConfig,
 };
 
-/// Échantillonneurs disponibles dans candle-transformers 0.3.3.
+/// Échantillonneurs disponibles.
 ///
-/// Note : le défaut de Fooocus (DPM++ 2M SDE Karras) n'existe pas dans candle 0.3.3.
-/// `EulerA` est stochastique : il tire son bruit via `randn_like`, c'est-à-dire le RNG
-/// de l'appareil. Sur CPU candle 0.3 utilise `rand::thread_rng()` (non initialisable,
-/// `Device::set_seed` échoue), donc le résultat n'est pas reproductible même à seed fixe.
+/// - `Ddim` : scheduler DDIM de candle-transformers (déterministe).
+/// - `EulerA` : Euler ancestral (stochastique). Implémenté dans [`crate::models::samplers`]
+///   car celui de candle tire son bruit du RNG de l'appareil, que `Device::set_seed` ne
+///   permet toujours pas d'initialiser sur CPU (candle 0.11) : ici le bruit vient d'un RNG
+///   initialisé avec la graine de la requête, donc même graine => même image.
+/// - `DpmPp2MKarras` : DPM++ 2M avec sigmas de Karras (déterministe, défaut). C'est la
+///   variante non-SDE du défaut de Fooocus (DPM++ 2M SDE Karras), qu'aucune version de
+///   candle ne fournit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerKind {
     Ddim,
     EulerA,
+    DpmPp2MKarras,
 }
 
 impl SchedulerKind {
@@ -22,7 +29,8 @@ impl SchedulerKind {
         match s.to_ascii_lowercase().replace('-', "_").as_str() {
             "ddim" => Ok(Self::Ddim),
             "euler_a" | "euler_ancestral" | "euler_ancestral_discrete" => Ok(Self::EulerA),
-            other => anyhow::bail!("Scheduler inconnu '{}' (attendu: ddim ou euler_a)", other),
+            "dpmpp_2m_karras" | "dpm++_2m_karras" | "dpmpp_2m" | "dpm++_2m" => Ok(Self::DpmPp2MKarras),
+            other => anyhow::bail!("Scheduler inconnu '{}' (attendu: dpmpp_2m_karras, euler_a ou ddim)", other),
         }
     }
 }
@@ -77,7 +85,8 @@ impl SdVersion {
 
     /// Construit le scheduler demandé en conservant le type de prédiction et le
     /// beta schedule (scaled_linear 0.00085..0.012, comme les `Default` de candle).
-    pub fn build_scheduler(self, kind: SchedulerKind, steps: usize) -> anyhow::Result<Box<dyn Scheduler>> {
+    /// `seed` initialise le bruit des échantillonneurs stochastiques (Euler ancestral).
+    pub fn build_scheduler(self, kind: SchedulerKind, steps: usize, seed: u64) -> anyhow::Result<Box<dyn Scheduler>> {
         let prediction_type = self.prediction_type();
         // SDXL Turbo est distillé pour un espacement "trailing" (1 à 4 étapes).
         let timestep_spacing = match self {
@@ -88,12 +97,10 @@ impl SdVersion {
             SchedulerKind::Ddim => {
                 DDIMSchedulerConfig { prediction_type, timestep_spacing, ..Default::default() }.build(steps)?
             }
-            SchedulerKind::EulerA => EulerAncestralDiscreteSchedulerConfig {
-                prediction_type,
-                timestep_spacing,
-                ..Default::default()
+            SchedulerKind::EulerA => {
+                Box::new(KSampler::spaced(Method::EulerAncestral, steps, timestep_spacing, prediction_type, seed))
             }
-            .build(steps)?,
+            SchedulerKind::DpmPp2MKarras => Box::new(KSampler::karras(Method::DpmPp2M, steps, prediction_type, seed)),
         };
         Ok(s)
     }
@@ -143,14 +150,16 @@ mod tests {
     fn parses_scheduler_kinds() {
         assert_eq!(SchedulerKind::parse("DDIM").unwrap(), SchedulerKind::Ddim);
         assert_eq!(SchedulerKind::parse("euler-a").unwrap(), SchedulerKind::EulerA);
+        assert_eq!(SchedulerKind::parse("dpmpp_2m_karras").unwrap(), SchedulerKind::DpmPp2MKarras);
+        assert_eq!(SchedulerKind::parse("DPM++-2M").unwrap(), SchedulerKind::DpmPp2MKarras);
         assert!(SchedulerKind::parse("dpmpp").is_err());
     }
 
     #[test]
-    fn builds_both_schedulers() {
+    fn builds_all_schedulers() {
         for v in [SdVersion::V1_5, SdVersion::V2_1, SdVersion::Xl, SdVersion::XlTurbo] {
-            for k in [SchedulerKind::Ddim, SchedulerKind::EulerA] {
-                let s = v.build_scheduler(k, 10).unwrap();
+            for k in [SchedulerKind::Ddim, SchedulerKind::EulerA, SchedulerKind::DpmPp2MKarras] {
+                let s = v.build_scheduler(k, 10, 0).unwrap();
                 assert_eq!(s.timesteps().len(), 10);
             }
         }
