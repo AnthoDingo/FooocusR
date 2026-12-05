@@ -45,8 +45,9 @@ jobs:
       # interroger nvidia-smi, on fixe donc l'architecture cible (80 = Ampere sm_80 ;
       # le PTX est JIT-compilé par le driver pour les GPU plus récents).
       CUDA_COMPUTE_CAP: "80"
-      # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA
-      NVCC_PREPEND_FLAGS: "-allow-unsupported-compiler"
+      # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA ;
+      # CCCL 13 exige le préprocesseur conforme de MSVC (/Zc:preprocessor).
+      NVCC_PREPEND_FLAGS: "-allow-unsupported-compiler -Xcompiler=/Zc:preprocessor"
 
     steps:
     - name: Checkout repository
