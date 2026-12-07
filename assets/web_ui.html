@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FooocusR</title>
+<style>
+:root {
+  --bg: #0d0f14; --panel: #151922; --panel2: #1c2130; --line: #2a3142;
+  --text: #e6e9f0; --muted: #8b93a7; --accent: #7c5cff; --accent2: #22d3ee;
+  --ok: #34d399; --err: #f87171; --radius: 14px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: radial-gradient(1200px 600px at 80% -10%, #2a1f5c55, transparent),
+              radial-gradient(900px 500px at -10% 110%, #0e4f5c44, transparent), var(--bg);
+  background-attachment: fixed;
+  color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+header { display: flex; align-items: center; gap: 12px; padding: 14px 22px; border-bottom: 1px solid var(--line);
+  background: #0d0f14cc; backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 5; }
+.logo { font-weight: 800; font-size: 18px; letter-spacing: .3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 3px #ffffff10; }
+.status-dot.ok { background: var(--ok); } .status-dot.busy { background: var(--accent2); animation: pulse 1s infinite; }
+header .spacer { flex: 1; }
+header input { width: 220px; }
+main { display: grid; grid-template-columns: 400px 1fr; gap: 20px; padding: 20px 22px; max-width: 1600px; margin: auto; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+.controls { display: flex; flex-direction: column; gap: 14px; align-self: start; position: sticky; top: 76px;
+  max-height: calc(100vh - 96px); overflow-y: auto; }
+@media (max-width: 900px) { .controls { position: static; max-height: none; } }
+.controls .btns { position: sticky; bottom: -16px; background: var(--panel); padding: 10px 0 4px; margin-top: auto; }
+label.t { display: block; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 6px; }
+textarea, input, select { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; padding: 9px 11px; font: inherit; outline: none; transition: border-color .15s, box-shadow .15s; }
+textarea:focus, input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #7c5cff33; }
+textarea { resize: vertical; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+  cursor: pointer; user-select: none; font-size: 13px; transition: all .15s; }
+.chip:hover { border-color: var(--accent); }
+.chip.on { background: linear-gradient(135deg, #7c5cff, #5b8cff); border-color: transparent; color: white; box-shadow: 0 4px 14px #7c5cff55; }
+.styles { max-height: 170px; overflow: auto; padding-right: 4px; margin-top: 8px; }
+.range { display: flex; align-items: center; gap: 10px; }
+.range input[type=range] { padding: 0; accent-color: var(--accent); background: none; border: none; box-shadow: none; }
+.range output { min-width: 38px; text-align: right; color: var(--accent2); font-variant-numeric: tabular-nums; }
+details summary { cursor: pointer; color: var(--muted); font-weight: 600; list-style: none; }
+details summary::before { content: "▸ "; } details[open] summary::before { content: "▾ "; }
+details > div { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; }
+.switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.switch input { width: auto; accent-color: var(--accent); }
+.btns { display: flex; gap: 10px; }
+button { font: inherit; border: none; border-radius: 12px; padding: 12px 16px; cursor: pointer; color: white; font-weight: 700; transition: transform .1s, filter .15s, opacity .15s; }
+button:active { transform: scale(.98); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.primary { flex: 1; background: linear-gradient(135deg, var(--accent), #5b8cff 60%, var(--accent2)); background-size: 200% 200%;
+  box-shadow: 0 8px 24px #7c5cff44; }
+.primary.busy { animation: shift 1.6s ease-in-out infinite alternate; }
+.ghost { background: var(--panel2); border: 1px solid var(--line); color: var(--text); font-weight: 600; }
+.small { padding: 7px 11px; font-size: 13px; border-radius: 9px; }
+.stage { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.progress-card { display: none; }
+.progress-card.show { display: block; animation: fadein .25s ease; }
+.ptop { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; gap: 10px; }
+.ptitle { font-weight: 700; } .pstats { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
+.bar { height: 10px; border-radius: 999px; background: var(--panel2); overflow: hidden; position: relative; }
+.bar > i { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: inherit; transition: width .35s ease;
+  background: linear-gradient(90deg, var(--accent), var(--accent2)); }
+.bar > i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ffffff55, transparent);
+  animation: sheen 1.2s linear infinite; }
+.bar.indet > i { width: 30% !important; animation: indet 1.2s ease-in-out infinite; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.tile { position: relative; border-radius: var(--radius); overflow: hidden; background: var(--panel2); border: 1px solid var(--line);
+  aspect-ratio: var(--ar, 1); animation: pop .35s ease; }
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; animation: reveal .6s ease; }
+.tile.pending { background: linear-gradient(110deg, #1c2130 30%, #2a3350 50%, #1c2130 70%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+.tile.pending::after { content: attr(data-label); position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-weight: 600; }
+.tile .meta { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px; display: flex; gap: 6px; align-items: center;
+  background: linear-gradient(transparent, #000000cc); opacity: 0; transition: opacity .2s; }
+.tile:hover .meta { opacity: 1; }
+.tile .meta span { flex: 1; font-size: 12px; color: #ddd; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { text-align: center; padding: 60px 20px; color: var(--muted); }
+.empty .big { font-size: 42px; margin-bottom: 8px; }
+.msg { padding: 10px 12px; border-radius: 10px; font-size: 13px; display: none; }
+.msg.show { display: block; } .msg.err { background: #f8717122; border: 1px solid #f8717155; color: #fecaca; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 6px 0 0; }
+.history { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.history img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; cursor: pointer; border: 1px solid var(--line); transition: transform .15s; }
+.history img:hover { transform: scale(1.04); }
+.lightbox { position: fixed; inset: 0; background: #000000e6; display: none; place-items: center; z-index: 20; cursor: zoom-out; }
+.lightbox.show { display: grid; animation: fadein .2s; }
+.lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 10px; box-shadow: 0 20px 60px #000; }
+.kbd { font-size: 11px; color: var(--muted); text-align: center; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@keyframes sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes indet { 0% { left: -30%; } 100% { left: 100%; } }
+@keyframes shift { from { background-position: 0% 50%; } to { background-position: 100% 50%; } }
+@keyframes pulse { 50% { opacity: .35; } }
+@keyframes fadein { from { opacity: 0; } }
+@keyframes pop { from { opacity: 0; transform: scale(.96); } }
+@keyframes reveal { from { opacity: 0; filter: blur(14px); transform: scale(1.03); } }
+</style>
+</head>
+<body>
+<header>
+  <span class="status-dot" id="dot"></span><span class="logo">FooocusR</span>
+  <span class="spacer"></span>
+  <input type="password" id="apikey" placeholder="API key (if required)">
+  <button class="ghost small" onclick="saveKey()">Save</button>
+</header>
+
+<main>
+  <section class="controls card">
+    <div>
+      <label class="t" for="prompt">Prompt</label>
+      <textarea id="prompt" rows="4" placeholder="A cozy cabin in a snowy forest at dusk, warm light…"></textarea>
+    </div>
+    <div>
+      <label class="t" for="negative_prompt">Negative prompt</label>
+      <textarea id="negative_prompt" rows="2" placeholder="blurry, low quality"></textarea>
+    </div>
+    <div>
+      <label class="t">Aspect ratio</label>
+      <div class="chips" id="ratios"></div>
+    </div>
+    <div class="row">
+      <div><label class="t" for="width">Width</label><input type="number" id="width" value="512" step="64" min="64" max="2048"></div>
+      <div><label class="t" for="height">Height</label><input type="number" id="height" value="512" step="64" min="64" max="2048"></div>
+    </div>
+    <div>
+      <label class="t">Images</label>
+      <div class="chips" id="counts"></div>
+    </div>
+    <div>
+      <label class="t">Styles <span id="stylecount"></span></label>
+      <input type="search" id="stylefilter" placeholder="Filter styles…">
+      <div class="chips styles" id="styles"></div>
+    </div>
+    <details>
+      <summary>Advanced</summary>
+      <div>
+        <div><label class="t">Steps</label><div class="range"><input type="range" id="steps" min="1" max="60" value="20"><output id="steps_o">20</output></div></div>
+        <div><label class="t">Guidance (CFG)</label><div class="range"><input type="range" id="cfg" min="1" max="15" step="0.5" value="7.5"><output id="cfg_o">7.5</output></div></div>
+        <div><label class="t" for="scheduler">Sampler</label>
+          <select id="scheduler"><option value="">Server default</option><option value="dpmpp_2m_karras">DPM++ 2M Karras</option>
+          <option value="euler_a">Euler ancestral</option><option value="ddim">DDIM</option></select></div>
+        <div><label class="t" for="seed">Seed</label><input type="text" id="seed" placeholder="random" inputmode="numeric"></div>
+        <label class="switch"><input type="checkbox" id="expansion"> Prompt expansion</label>
+      </div>
+    </details>
+    <div id="error" class="msg err"></div>
+    <div class="btns">
+      <button class="primary" id="go" onclick="generate()">Generate</button>
+      <button class="ghost" id="cancel" onclick="cancelJob()" disabled>Cancel</button>
+    </div>
+    <div class="kbd">Ctrl + Enter to generate</div>
+  </section>
+
+  <section class="stage">
+    <div class="card progress-card" id="pcard">
+      <div class="ptop"><span class="ptitle" id="ptitle">Starting…</span><span class="pstats" id="pstats"></span></div>
+      <div class="bar indet" id="bar"><i id="fill"></i></div>
+    </div>
+    <div class="grid" id="images"></div>
+    <div class="card empty" id="empty"><div class="big">✨</div>Describe an image and press <b>Generate</b>.</div>
+    <h2 id="histtitle" style="display:none">History</h2>
+    <div class="history" id="history"></div>
+  </section>
+</main>
+
+<div class="lightbox" id="lightbox" onclick="this.classList.remove('show')"><img id="lbimg" alt=""></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEY = 'fooocusr_api_key';
+let currentJob = null, nImages = 1, selectedStyles = new Set(), allStyles = [];
+
+// ---------- auth ----------
+$('apikey').value = localStorage.getItem(KEY) || '';
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const k = localStorage.getItem(KEY);
+  if (k) h['Authorization'] = 'Bearer ' + k;
+  return h;
+}
+function saveKey() {
+  const k = $('apikey').value.trim();
+  if (k) localStorage.setItem(KEY, k); else localStorage.removeItem(KEY);
+  loadStyles();
+}
+function showError(t) { const e = $('error'); e.textContent = t || ''; e.classList.toggle('show', !!t); }
+function setDot(state) { $('dot').className = 'status-dot ' + (state || ''); }
+
+// ---------- controls ----------
+const RATIOS = [['1:1',1,1],['4:3',4,3],['3:4',3,4],['16:9',16,9],['9:16',9,16],['3:2',3,2],['2:3',2,3]];
+function setRatio(w, h) {
+  const base = Math.max(parseInt($('width').value) || 512, parseInt($('height').value) || 512) <= 768 ? 512 : 1024;
+  const area = base * base, r = w / h;
+  const round = v => Math.max(64, Math.round(v / 64) * 64);
+  $('width').value = round(Math.sqrt(area * r));
+  $('height').value = round(Math.sqrt(area / r));
+  markRatio();
+}
+function markRatio() {
+  const w = +$('width').value, h = +$('height').value;
+  document.querySelectorAll('#ratios .chip').forEach(c => c.classList.toggle('on', Math.abs(c.dataset.r - w / h) < 0.04));
+}
+RATIOS.forEach(([name, w, h]) => {
+  const c = document.createElement('span'); c.className = 'chip'; c.textContent = name; c.dataset.r = w / h;
+  c.onclick = () => setRatio(w, h); $('ratios').append(c);
+});
+$('width').oninput = $('height').oninput = markRatio; markRatio();
+
+[1,2,3,4].forEach(n => {
+  const c = document.createElement('span'); c.className = 'chip' + (n === 1 ? ' on' : ''); c.textContent = n;
+  c.onclick = () => { nImages = n; document.querySelectorAll('#counts .chip').forEach(x => x.classList.toggle('on', x === c)); };
+  $('counts').append(c);
+});
+for (const id of ['steps', 'cfg']) { $(id).oninput = () => $(id + '_o').value = $(id).value; }
+
+function renderStyles() {
+  const f = $('stylefilter').value.toLowerCase(), box = $('styles');
+  box.innerHTML = '';
+  for (const s of allStyles) {
+    if (f && !s.name.toLowerCase().includes(f)) continue;
+    const c = document.createElement('span');
+    c.className = 'chip' + (selectedStyles.has(s.name) ? ' on' : ''); c.textContent = s.name; c.title = s.prompt || '';
+    c.onclick = () => { selectedStyles.has(s.name) ? selectedStyles.delete(s.name) : selectedStyles.add(s.name); renderStyles(); };
+    box.append(c);
+  }
+  $('stylecount').textContent = selectedStyles.size ? '· ' + selectedStyles.size + ' selected' : '';
+}
+$('stylefilter').oninput = renderStyles;
+async function loadStyles() {
+  try {
+    const r = await fetch('/api/styles', {headers: authHeaders()});
+    if (r.status === 401) { showError('API key required (401)'); setDot(); return; }
+    allStyles = await r.json(); showError(''); setDot('ok'); renderStyles();
+  } catch (e) { setDot(); showError('Server unreachable'); }
+}
+loadStyles();
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('go').disabled) generate(); });
+
+// ---------- progress ----------
+let t0 = 0, firstStepAt = 0, firstStep = 0;
+function setProgress(title, step, total) {
+  $('ptitle').textContent = title;
+  const bar = $('bar');
+  if (!total) { bar.classList.add('indet'); $('pstats').textContent = ''; return; }
+  bar.classList.remove('indet');
+  $('fill').style.width = (100 * step / total).toFixed(1) + '%';
+  const now = performance.now();
+  if (!firstStepAt && step > 0) { firstStepAt = now; firstStep = step; }
+  let stats = `${step} / ${total} · ${((now - t0) / 1000).toFixed(1)} s`;
+  if (firstStepAt && step > firstStep) {
+    const rate = (step - firstStep) / ((now - firstStepAt) / 1000);
+    stats += ` · ${rate.toFixed(2)} it/s · ~${Math.max(0, (total - step) / rate).toFixed(0)} s left`;
+  }
+  $('pstats').textContent = stats;
+}
+
+// ---------- images ----------
+function tile(w, h, label) {
+  const t = document.createElement('div'); t.className = 'tile pending';
+  t.style.setProperty('--ar', w + '/' + h); t.dataset.label = label; return t;
+}
+function fillTile(t, b64, seed) {
+  t.className = 'tile'; t.innerHTML = '';
+  const src = 'data:image/png;base64,' + b64;
+  const img = document.createElement('img'); img.src = src; img.onclick = () => openLightbox(src);
+  const meta = document.createElement('div'); meta.className = 'meta';
+  const s = document.createElement('span'); s.textContent = 'seed ' + seed;
+  const reuse = document.createElement('button'); reuse.className = 'ghost small'; reuse.textContent = 'Reuse seed';
+  reuse.onclick = () => { $('seed').value = seed; document.querySelector('details').open = true; };
+  const dl = document.createElement('a'); dl.href = src; dl.download = `fooocusr_${seed}.png`;
+  const dlb = document.createElement('button'); dlb.className = 'ghost small'; dlb.textContent = 'Save'; dl.append(dlb);
+  meta.append(s, reuse, dl); t.append(img, meta);
+  addHistory(src);
+}
+function addHistory(src) {
+  $('histtitle').style.display = '';
+  const i = document.createElement('img'); i.src = src; i.onclick = () => openLightbox(src);
+  $('history').prepend(i);
+  while ($('history').children.length > 48) $('history').lastChild.remove();
+}
+function openLightbox(src) { $('lbimg').src = src; $('lightbox').classList.add('show'); }
+
+// ---------- generation ----------
+async function generate() {
+  showError('');
+  const seedText = $('seed').value.trim();
+  if (seedText !== '' && !/^\d+$/.test(seedText)) { showError('Seed must be a positive integer'); return; }
+  const w = parseInt($('width').value), h = parseInt($('height').value);
+  const body = {
+    prompt: $('prompt').value, negative_prompt: $('negative_prompt').value,
+    size: [w, h], n: nImages, styles: [...selectedStyles],
+    prompt_expansion: $('expansion').checked,
+    steps: parseInt($('steps').value), cfg: parseFloat($('cfg').value),
+  };
+  if ($('scheduler').value) body.scheduler = $('scheduler').value;
+  // Seed spliced in as text so values above 2^53 keep full precision.
+  let json = JSON.stringify(body);
+  if (seedText !== '') json = json.slice(0, -1) + ',"seed":' + seedText + '}';
+
+  $('empty').style.display = 'none';
+  const grid = $('images'); grid.innerHTML = '';
+  const tiles = [];
+  for (let i = 0; i < nImages; i++) { const t = tile(w, h, 'Image ' + (i + 1)); tiles.push(t); grid.append(t); }
+  $('pcard').classList.add('show'); $('fill').style.width = '0';
+  t0 = performance.now(); firstStepAt = 0;
+  setProgress('Submitting…'); setDot('busy');
+  $('go').disabled = true; $('go').classList.add('busy'); $('go').textContent = 'Generating…';
+
+  try {
+    const response = await fetch('/api/jobs', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: json});
+    const text = await response.text();
+    if (!response.ok) throw new Error('Error ' + response.status + ': ' + text);
+    currentJob = JSON.parse(text).id;
+    $('cancel').disabled = false;
+    while (true) {
+      const r = await fetch('/api/jobs/' + currentJob, {headers: authHeaders()});
+      const t = await r.text();
+      if (!r.ok) throw new Error('Error ' + r.status + ': ' + t);
+      const job = JSON.parse(t);
+      if (job.status === 'queued') {
+        setProgress('Queued · position ' + job.position);
+      } else if (job.status === 'running') {
+        const p = job.progress;
+        if (p && p.total) {
+          const per = p.total / nImages, idx = Math.min(nImages, Math.floor(p.step / per) + 1);
+          setProgress(nImages > 1 ? `Denoising image ${idx} of ${nImages}` : 'Denoising', p.step, p.total);
+          tiles.forEach((tl, i) => { if (tl.classList.contains('pending'))
+            tl.dataset.label = i + 1 < idx ? 'Decoding…' : i + 1 === idx ? Math.round(100 * (p.step - i * per) / per) + '%' : 'Waiting'; });
+        } else setProgress('Loading model…');
+      } else if (job.status === 'succeeded') {
+        const seeds = [...t.matchAll(/"seed":(\d+)/g)].map(m => m[1]);
+        job.result.data.forEach((img, i) => fillTile(tiles[i] || grid.appendChild(tile(w, h, '')), img.b64_json, seeds[i]));
+        $('ptitle').textContent = 'Done'; $('fill').style.width = '100%';
+        $('pstats').textContent = `${job.result.data.length} image(s) in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+        break;
+      } else {
+        throw new Error(job.status === 'cancelled' ? 'Cancelled' : 'Failed: ' + job.error);
+      }
+      await new Promise(res => setTimeout(res, 400));
+    }
+  } catch (e) {
+    showError(String(e.message || e));
+    tiles.forEach(t => t.remove());
+    $('pcard').classList.remove('show');
+    if (!grid.children.length) $('empty').style.display = '';
+  } finally {
+    currentJob = null; setDot('ok');
+    $('go').disabled = false; $('go').classList.remove('busy'); $('go').textContent = 'Generate';
+    $('cancel').disabled = true;
+  }
+}
+async function cancelJob() {
+  if (!currentJob) return;
+  $('cancel').disabled = true; setProgress('Cancelling…');
+  await fetch('/api/jobs/' + currentJob, {method: 'DELETE', headers: authHeaders()});
+}
+</script>
+</body>
+</html>
