@@ -15,8 +15,8 @@ Sur la page GitHub du projet, onglet **Releases**, prenez la dernière **pre-rel
 | `fooocusr-windows-x64-cuda12.zip` | GPU NVIDIA, CUDA **12.x** (driver ≥ 550 recommandé) |
 | `fooocusr-windows-x64-cuda13.zip` | GPU NVIDIA, CUDA **13.x** (driver très récent requis) |
 
-Les builds CUDA ciblent les GPU **Ampere (RTX 30xx, A-series) ou plus récents** (sm_80).
-Un GPU plus ancien (RTX 20xx, GTX 10xx...) produira l'erreur `no kernel image is available`.
+Les builds CUDA ciblent les GPU **Turing (RTX 20xx, Quadro RTX, T4) ou plus récents** (sm_75).
+Un GPU plus ancien (GTX 10xx, Volta...) produira l'erreur `no kernel image is available`.
 
 Dézippez dans un dossier, par exemple `C:\fooocusr\`.
 

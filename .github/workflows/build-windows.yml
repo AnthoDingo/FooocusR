@@ -42,9 +42,9 @@ jobs:
 
     env:
       # Pas de GPU sur le runner : cudaforge (build de candle-kernels) ne peut pas
-      # interroger nvidia-smi, on fixe donc l'architecture cible (80 = Ampere sm_80 ;
+      # interroger nvidia-smi, on fixe donc l'architecture cible (75 = Turing sm_75, ex. RTX 20xx / Quadro RTX ;
       # le PTX est JIT-compilé par le driver pour les GPU plus récents).
-      CUDA_COMPUTE_CAP: "80"
+      CUDA_COMPUTE_CAP: "75"
       # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA ;
       # CCCL 13 exige le préprocesseur conforme de MSVC (/Zc:preprocessor).
       NVCC_PREPEND_FLAGS: "-allow-unsupported-compiler -Xcompiler=/Zc:preprocessor"

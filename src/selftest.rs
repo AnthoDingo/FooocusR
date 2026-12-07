@@ -120,12 +120,12 @@ pub fn cuda_major(version: &str) -> Option<&str> {
 pub fn explain_cuda_error(err: &str, build_version: Option<&str>, compute_cap: Option<&str>) -> String {
     let lower = err.to_lowercase();
     let major = build_version.and_then(cuda_major).unwrap_or("12 ou 13");
-    let cap = compute_cap.unwrap_or("80");
+    let cap = compute_cap.unwrap_or("75");
     let mut hints = Vec::new();
     if lower.contains("no kernel image") || lower.contains("invalid_ptx") || lower.contains("unsupported_ptx") {
         hints.push(format!(
-            "Les kernels sont compilés pour sm_{} (Ampere, RTX 30xx) et plus récent : \
-             'no kernel image is available' signifie un GPU antérieur (Turing RTX 20xx, Pascal GTX 10xx...) \
+            "Les kernels sont compilés pour sm_{} (Turing : RTX 20xx, Quadro RTX, T4) et plus récent : \
+             'no kernel image is available' signifie un GPU antérieur (Pascal GTX 10xx, Volta...) \
              ou un driver trop ancien pour JIT-compiler le PTX.",
             cap
         ));
@@ -152,7 +152,7 @@ pub fn explain_cuda_error(err: &str, build_version: Option<&str>, compute_cap: O
     if hints.is_empty() {
         hints.push(format!(
             "Vérifiez : driver NVIDIA récent (nvidia-smi), CUDA Toolkit {}.x installé (le zip n'inclut pas \
-             cudart/cublas/curand/nvrtc), GPU Ampere (sm_{}) ou plus récent.",
+             cudart/cublas/curand/nvrtc), GPU Turing (sm_{}) ou plus récent.",
             major, cap
         ));
     }
@@ -534,8 +534,8 @@ mod tests {
     fn cuda_error_hints() {
         assert_eq!(cuda_major("12.4.1"), Some("12"));
         assert_eq!(cuda_major(""), None);
-        let h = explain_cuda_error("CUDA_ERROR_NO_BINARY_FOR_GPU: no kernel image is available", Some("13.5.0"), Some("80"));
-        assert!(h.contains("sm_80") && h.contains("antérieur"));
+        let h = explain_cuda_error("CUDA_ERROR_NO_BINARY_FOR_GPU: no kernel image is available", Some("13.5.0"), Some("75"));
+        assert!(h.contains("sm_75") && h.contains("antérieur"));
         let h = explain_cuda_error("LoadLibrary failed: cublas64_12.dll not found", Some("12.4.1"), None);
         assert!(h.contains("cudart") && h.contains("12.x"));
         let h = explain_cuda_error("weird", None, None);

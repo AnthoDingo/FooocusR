@@ -32,7 +32,7 @@ Get a zip from the [releases page](https://github.com/FrApp42/FooocusR/releases)
 | `fooocusr-windows-x64-cuda13.zip` | NVIDIA GPU, driver supporting CUDA 13.5+ |
 
 The CUDA zips bundle the CUDA runtime DLLs (keep them next to `fooocusr.exe`); only an
-NVIDIA driver is required. CUDA builds target **Ampere (RTX 30xx) or newer** GPUs.
+NVIDIA driver is required. CUDA builds target **Turing (RTX 20xx, Quadro RTX, T4) or newer** GPUs.
 
 ## Model weights
 
