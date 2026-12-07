@@ -1,0 +1,43 @@
+name: Package model weights
+
+# Downloads the Stable Diffusion 1.5 weights from Hugging Face on a GitHub
+# runner and publishes them as a release asset, for machines that can reach
+# GitHub but not Hugging Face.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/models-release.yml
+
+permissions:
+  contents: write
+
+jobs:
+  sd15:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download weights
+        run: |
+          set -euo pipefail
+          base=https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main
+          mkdir -p models/clip
+          curl -fSL --retry 4 -o models/unet.safetensors "$base/unet/diffusion_pytorch_model.fp16.safetensors"
+          curl -fSL --retry 4 -o models/vae.safetensors "$base/vae/diffusion_pytorch_model.fp16.safetensors"
+          curl -fSL --retry 4 -o models/clip/model.safetensors "$base/text_encoder/model.fp16.safetensors"
+          curl -fSL --retry 4 -o models/clip/tokenizer.json https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/tokenizer.json
+          curl -fSL --retry 4 -o models/LICENSE-CreativeML-OpenRAIL-M.txt https://raw.githubusercontent.com/CompVis/stable-diffusion/main/LICENSE
+          zip -0 -r fooocusr-models-sd15.zip models
+          ls -l fooocusr-models-sd15.zip
+          sha256sum fooocusr-models-sd15.zip | tee fooocusr-models-sd15.zip.sha256
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=models-sd15
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Model weights: Stable Diffusion 1.5" \
+              --notes "Stable Diffusion 1.5 weights (fp16) in the layout FooocusR expects. Unzip next to fooocusr.exe and run with --models-dir models. Licensed under CreativeML Open RAIL-M (included in the zip)."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber fooocusr-models-sd15.zip fooocusr-models-sd15.zip.sha256
