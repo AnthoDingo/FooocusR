@@ -135,8 +135,8 @@ pub fn explain_cuda_error(err: &str, build_version: Option<&str>, compute_cap: O
         || lower.contains("cublas") || lower.contains("curand") || lower.contains("cudart")
     {
         hints.push(format!(
-            "Bibliothèques CUDA introuvables : le zip n'inclut PAS les DLL cudart / cublas / curand / nvrtc. \
-             Installez le CUDA Toolkit {}.x (ou ajoutez son dossier bin\\ au PATH).",
+            "Bibliothèques CUDA introuvables : les DLL cudart / cublas / cublasLt / curand / nvrtc (CUDA {}.x) \
+             fournies dans le zip doivent rester dans le même dossier que fooocusr.exe.",
             major
         ));
     }

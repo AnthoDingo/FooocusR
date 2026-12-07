@@ -103,6 +103,20 @@ jobs:
         Copy-Item openapi.yaml dist/fooocusr/
         New-Item -ItemType Directory -Force -Path dist/fooocusr/docs | Out-Null
         Copy-Item docs/SELFTEST.md dist/fooocusr/docs/
+        if ("${{ matrix.variant }}" -eq "cuda") {
+          # DLL du runtime CUDA embarquées (redistribuables selon la licence NVIDIA, Attachment A) :
+          # l'utilisateur n'a besoin que du pilote NVIDIA (nvcuda.dll), pas du CUDA Toolkit.
+          $patterns = @("cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "curand64_*.dll", "nvrtc64_*.dll", "nvrtc-builtins64_*.dll")
+          $dlls = Get-ChildItem -Path $env:CUDA_PATH -Recurse -File -Include $patterns
+          $dlls | ForEach-Object { Write-Host "Bundling $($_.FullName)"; Copy-Item $_.FullName dist/fooocusr/ }
+          if (Test-Path "$env:CUDA_PATH\LICENSE") { Copy-Item "$env:CUDA_PATH\LICENSE" dist/fooocusr/docs/NVIDIA-CUDA-LICENSE.txt }
+
+          # Vérifie que toutes les DLL CUDA importées par l'exe sont dans le zip.
+          $deps = dumpbin /dependents target/release/fooocusr.exe | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+          Write-Host "Dépendances de fooocusr.exe :"; $deps | ForEach-Object { Write-Host "  $_" }
+          $missing = $deps | Where-Object { $_ -match '^(cu|nvrtc)' -and $_ -ne 'nvcuda.dll' -and -not (Test-Path "dist/fooocusr/$_") }
+          if ($missing) { Write-Error "DLL CUDA manquantes dans le zip : $($missing -join ', ')"; exit 1 }
+        }
         Compress-Archive -Path dist/fooocusr/* -DestinationPath dist/${{ matrix.artifact }}.zip -Force
 
     - name: Upload build artifacts

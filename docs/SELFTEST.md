@@ -20,16 +20,19 @@ Un GPU plus ancien (RTX 20xx, GTX 10xx...) produira l'erreur `no kernel image is
 
 Dézippez dans un dossier, par exemple `C:\fooocusr\`.
 
-## 2. Installer le runtime CUDA correspondant
+## 2. Driver NVIDIA
 
-Le zip **ne contient pas** les DLL CUDA (`cudart`, `cublas`, `curand`, `nvrtc`).
-Il faut installer le **CUDA Toolkit de la même version majeure** que le zip :
+Les zips CUDA **contiennent les DLL du runtime CUDA** (`cudart`, `cublas`, `cublasLt`, `curand`,
+`nvrtc`) à côté de `fooocusr.exe` : il n'est **pas nécessaire** d'installer le CUDA Toolkit.
+Gardez ces DLL dans le même dossier que l'exe.
 
-- zip `cuda12` → CUDA Toolkit **12.x** (https://developer.nvidia.com/cuda-12-4-1-download-archive)
-- zip `cuda13` → CUDA Toolkit **13.x** (https://developer.nvidia.com/cuda-downloads)
+Il faut seulement un **driver NVIDIA** assez récent pour la version de CUDA du zip
+(`nvidia-smi` affiche en haut à droite la version CUDA maximale supportée par le driver) :
 
-L'installeur ajoute `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\vXX.Y\bin` au `PATH`
-(ouvrez un **nouveau** terminal après l'installation). Vérifiez aussi le driver avec `nvidia-smi`.
+- zip `cuda12` → driver supportant CUDA **12.4** ou plus (driver ≥ 550)
+- zip `cuda13` → driver supportant CUDA **13.5** ou plus
+
+La licence NVIDIA de ces DLL est fournie dans `docs/NVIDIA-CUDA-LICENSE.txt`.
 
 ## 3. Placer les poids
 
@@ -93,8 +96,9 @@ d'échec, tout le texte affiché dans le terminal.
 
 ## Erreurs fréquentes
 
-- **DLL introuvable / `cublas64_12.dll` / `nvrtc`** : CUDA Toolkit non installé, mauvaise
-  version majeure, ou terminal ouvert avant l'installation.
+- **DLL introuvable (`cublas64_13.dll`, `curand64_10.dll`, `nvrtc`...)** : les DLL fournies dans
+  le zip ont été déplacées ou supprimées — elles doivent rester à côté de `fooocusr.exe`
+  (les pre-releases jusqu'à v0.1.0-pre.15 ne les incluaient pas).
 - **`no kernel image is available`** : GPU antérieur à Ampere (non supporté par ces builds).
 - **Erreur de driver / `CUDA_ERROR_INSUFFICIENT_DRIVER`** : mettre à jour le driver NVIDIA.
 - **Mémoire insuffisante (`out of memory`)** : réduire `--self-test-size` (ex. 512 pour SDXL).
