@@ -130,10 +130,14 @@ impl PipelineGenerator {
             sd_version: conf.sd_version.clone(),
         };
         let png = crate::utils::tensor_to_png_with_metadata(&image, &meta.to_pairs())?;
+        let mut file = None;
         if conf.save_outputs {
             // Un échec d'écriture ne fait pas échouer la génération.
             match crate::storage::save_png(&conf.output_dir, seed, &png) {
-                Ok(path) => log::info!("Saved {}", path.display()),
+                Ok(path) => {
+                    log::info!("Saved {}", path.display());
+                    file = crate::storage::relative_name(&conf.output_dir, &path);
+                }
                 Err(e) => log::error!("Could not save image to {:?}: {:#}", conf.output_dir, e),
             }
         }
@@ -141,6 +145,7 @@ impl PipelineGenerator {
             b64_json: base64::engine::general_purpose::STANDARD.encode(png),
             revised_prompt: Some(job.prompt.clone()),
             seed,
+            file,
         })
     }
 }
@@ -586,7 +591,7 @@ mod tests {
             }
             progress(total, total);
             Ok(GenerationResponse {
-                data: vec![ImageData { b64_json: String::new(), revised_prompt: Some(job.prompt.clone()), seed: job.base_seed }],
+                data: vec![ImageData { b64_json: String::new(), revised_prompt: Some(job.prompt.clone()), seed: job.base_seed, file: None }],
                 created: 0,
             })
         }

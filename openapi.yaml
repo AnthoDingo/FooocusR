@@ -140,6 +140,23 @@ paths:
                   $ref: '#/components/schemas/Style'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /outputs/{file}:
+    delete:
+      summary: Delete an image saved on the server
+      parameters:
+        - name: file
+          in: path
+          required: true
+          description: Value of `data[].file` from a generation result, e.g. `2026-12-07/1765110000000_42.png`.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Deleted.
+        '400':
+          description: Invalid file name.
+        '404':
+          description: No such file.
   /health:
     servers:
       - url: http://localhost:8080
@@ -375,6 +392,9 @@ components:
           type: integer
           format: int64
           description: Seed used for this image; pass it back to reproduce it.
+        file:
+          type: string
+          description: File saved on the server, relative to output_dir (absent when not saved). Pass it to DELETE /outputs/{file}.
     Style:
       type: object
       properties:

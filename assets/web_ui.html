@@ -26,13 +26,21 @@ header { display: flex; align-items: center; gap: 12px; padding: 14px 22px; bord
 .status-dot.ok { background: var(--ok); } .status-dot.busy { background: var(--accent2); animation: pulse 1s infinite; }
 header .spacer { flex: 1; }
 header input { width: 220px; }
-main { display: grid; grid-template-columns: 400px 1fr; gap: 20px; padding: 20px 22px; max-width: 1600px; margin: auto; }
-@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+main { display: grid; gap: 18px; padding: 18px 22px; max-width: 2400px; margin: auto;
+  grid-template-columns: clamp(300px, 22vw, 420px) minmax(0, 1fr);
+  grid-template-areas: "side prompt" "side stage"; grid-template-rows: auto 1fr; }
+.controls { grid-area: side; } .promptbar { grid-area: prompt; } .stage { grid-area: stage; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "prompt" "side" "stage"; grid-template-rows: none; } }
+.promptbar { display: flex; flex-direction: column; gap: 10px; }
+.prompts { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 190px; align-items: end; }
+.pactions { display: flex; flex-direction: column; gap: 6px; }
+.pactions .btns { flex-direction: column; } .pactions button { width: 100%; }
+@media (max-width: 1300px) { .prompts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .pactions { grid-column: 1 / -1; } .pactions .btns { flex-direction: row; } .pactions button { width: auto; } .pactions .primary { flex: 3; } .pactions .ghost { flex: 1; } }
+@media (max-width: 700px) { .prompts { grid-template-columns: minmax(0, 1fr); } }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .controls { display: flex; flex-direction: column; gap: 14px; align-self: start; position: sticky; top: 76px;
-  max-height: calc(100vh - 96px); overflow-y: auto; }
+  max-height: calc(100vh - 94px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 @media (max-width: 900px) { .controls { position: static; max-height: none; } }
-.controls .btns { position: sticky; bottom: -16px; background: var(--panel); padding: 10px 0 4px; margin-top: auto; }
 label.t { display: block; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 6px; }
 textarea, input, select { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
   border-radius: 10px; padding: 9px 11px; font: inherit; outline: none; transition: border-color .15s, box-shadow .15s; }
@@ -44,7 +52,8 @@ textarea { resize: vertical; }
   cursor: pointer; user-select: none; font-size: 13px; transition: all .15s; }
 .chip:hover { border-color: var(--accent); }
 .chip.on { background: linear-gradient(135deg, #7c5cff, #5b8cff); border-color: transparent; color: white; box-shadow: 0 4px 14px #7c5cff55; }
-.styles { max-height: 170px; overflow: auto; padding-right: 4px; margin-top: 8px; }
+.styles { margin-top: 8px; }
+@media (max-width: 900px) { .styles { max-height: 210px; overflow: auto; } }
 .range { display: flex; align-items: center; gap: 10px; }
 .range input[type=range] { padding: 0; accent-color: var(--accent); background: none; border: none; box-shadow: none; }
 .range output { min-width: 38px; text-align: right; color: var(--accent2); font-variant-numeric: tabular-nums; }
@@ -73,7 +82,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .bar > i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ffffff55, transparent);
   animation: sheen 1.2s linear infinite; }
 .bar.indet > i { width: 30% !important; animation: indet 1.2s ease-in-out infinite; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 14px; }
+@media (min-width: 1800px) { .grid { grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); } }
 .tile { position: relative; border-radius: var(--radius); overflow: hidden; background: var(--panel2); border: 1px solid var(--line);
   aspect-ratio: var(--ar, 1); animation: pop .35s ease; }
 .tile img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; animation: reveal .6s ease; }
@@ -88,7 +98,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .msg { padding: 10px 12px; border-radius: 10px; font-size: 13px; display: none; }
 .msg.show { display: block; } .msg.err { background: #f8717122; border: 1px solid #f8717155; color: #fecaca; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 6px 0 0; }
-.history { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.history { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
 .history img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; cursor: pointer; border: 1px solid var(--line); transition: transform .15s; }
 .history img:hover { transform: scale(1.04); }
 .lightbox { position: fixed; inset: 0; background: #000000e6; display: none; place-items: center; z-index: 20; cursor: zoom-out; }
@@ -118,7 +128,6 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
   .history { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); }
   .ptop { flex-direction: column; gap: 2px; }
   .kbd { display: none; }
-  .controls .btns { position: sticky; bottom: 0; }
 }
 @media (hover: none) { .tile .meta, .hitem .x { opacity: 1; } }
 .kbd { font-size: 11px; color: var(--muted); text-align: center; }
@@ -141,15 +150,28 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
 </header>
 
 <main>
+  <section class="promptbar card">
+    <div class="prompts">
+      <div class="pmain">
+        <label class="t" for="prompt">Prompt</label>
+        <textarea id="prompt" rows="3" placeholder="A cozy cabin in a snowy forest at dusk, warm light…"></textarea>
+      </div>
+      <div class="pneg">
+        <label class="t" for="negative_prompt">Negative prompt</label>
+        <textarea id="negative_prompt" rows="3" placeholder="blurry, low quality"></textarea>
+      </div>
+      <div class="pactions">
+        <div class="btns">
+          <button class="primary" id="go" onclick="generate()">Generate</button>
+          <button class="ghost" id="cancel" onclick="cancelJob()" disabled>Cancel</button>
+        </div>
+        <div class="kbd">Ctrl + Enter to generate</div>
+      </div>
+    </div>
+    <div id="error" class="msg err"></div>
+  </section>
+
   <section class="controls card">
-    <div>
-      <label class="t" for="prompt">Prompt</label>
-      <textarea id="prompt" rows="4" placeholder="A cozy cabin in a snowy forest at dusk, warm light…"></textarea>
-    </div>
-    <div>
-      <label class="t" for="negative_prompt">Negative prompt</label>
-      <textarea id="negative_prompt" rows="2" placeholder="blurry, low quality"></textarea>
-    </div>
     <div>
       <label class="t">Aspect ratio</label>
       <div class="chips" id="ratios"></div>
@@ -179,12 +201,6 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
         <label class="switch"><input type="checkbox" id="expansion"> Prompt expansion</label>
       </div>
     </details>
-    <div id="error" class="msg err"></div>
-    <div class="btns">
-      <button class="primary" id="go" onclick="generate()">Generate</button>
-      <button class="ghost" id="cancel" onclick="cancelJob()" disabled>Cancel</button>
-    </div>
-    <div class="kbd">Ctrl + Enter to generate</div>
   </section>
 
   <section class="stage">
@@ -299,9 +315,9 @@ function tile(w, h, label) {
   t.style.setProperty('--ar', w + '/' + h); t.dataset.label = label; return t;
 }
 function fillTile(t, b64, seed, meta) {
-  t.className = 'tile'; t.innerHTML = '';
   const src = 'data:image/png;base64,' + b64;
-  meta = Object.assign({}, meta, {seed});
+  meta = Object.assign({}, meta, {seed, id: newId()});
+  t.className = 'tile'; t.innerHTML = ''; t.dataset.id = meta.id;
   const img = document.createElement('img'); img.src = src; img.onclick = () => openLightbox(src, meta);
   const bar = document.createElement('div'); bar.className = 'meta';
   const s = document.createElement('span'); s.textContent = 'seed ' + seed;
@@ -309,10 +325,29 @@ function fillTile(t, b64, seed, meta) {
   reuse.onclick = () => { $('seed').value = seed; document.querySelector('details').open = true; };
   const dl = document.createElement('a'); dl.href = src; dl.download = `fooocusr_${seed}.png`;
   const dlb = document.createElement('button'); dlb.className = 'ghost small'; dlb.textContent = 'Save'; dl.append(dlb);
-  bar.append(s, reuse, dl); t.append(img, bar);
+  const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = 'Delete';
+  del.onclick = async () => { if (await deleteEntry(meta)) t.remove(); };
+  bar.append(s, reuse, dl, del); t.append(img, bar);
   addHistory(src, meta);
 }
 // ---------- persistent history (localStorage) ----------
+function newId() { return Date.now() + '-' + Math.random().toString(36).slice(2, 7); }
+// Deletes the image on the server (when it was saved there) and from the history.
+async function deleteServerFile(file) {
+  if (!file) return true;
+  const r = await fetch('/api/outputs/' + file.split('/').map(encodeURIComponent).join('/'), {method: 'DELETE', headers: authHeaders()});
+  return r.ok || r.status === 404; // 404: already gone
+}
+async function deleteEntry(h, ask = true) {
+  if (ask && !confirm('Delete this image from the history and from the server?')) return false;
+  try {
+    if (!(await deleteServerFile(h.file))) { showError('Could not delete the image on the server'); return false; }
+  } catch (e) { showError('Server unreachable: image not deleted'); return false; }
+  hist = hist.filter(e => e.id !== h.id); saveHistory(); renderHistory();
+  document.querySelectorAll('.tile').forEach(t => { if (t.dataset.id === h.id) t.remove(); });
+  if ($('lightbox').classList.contains('show') && $('lightbox').dataset.id === h.id) closeLightbox();
+  return true;
+}
 const HKEY = 'fooocusr_history', HMAX = 60;
 let hist = [];
 try { hist = JSON.parse(localStorage.getItem(HKEY) || '[]'); } catch (e) { hist = []; }
@@ -335,7 +370,7 @@ function toJpeg(src) {
   });
 }
 async function addHistory(src, meta) {
-  const entry = Object.assign({id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), ts: Date.now(), img: await toJpeg(src)}, meta);
+  const entry = Object.assign({ts: Date.now(), img: await toJpeg(src)}, meta);
   hist.unshift(entry);
   hist.length = Math.min(hist.length, HMAX);
   saveHistory(); renderHistory();
@@ -349,13 +384,13 @@ function renderHistory() {
     const i = document.createElement('img'); i.src = h.img; i.loading = 'lazy'; i.title = h.prompt || '';
     i.onclick = () => openLightbox(h.img, h);
     const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = 'Remove';
-    x.onclick = e => { e.stopPropagation(); hist = hist.filter(e2 => e2.id !== h.id); saveHistory(); renderHistory(); };
+    x.onclick = e => { e.stopPropagation(); deleteEntry(h); };
     d.append(i, x); box.append(d);
   }
 }
-function clearHistory() {
-  if (!confirm('Delete the whole history stored in this browser?')) return;
-  hist = []; saveHistory(); renderHistory();
+async function clearHistory() {
+  if (!confirm('Delete all ' + hist.length + ' images from the history and from the server?')) return;
+  for (const h of [...hist]) { if (!(await deleteEntry(h, false))) return; }
 }
 function applySettings(h) {
   $('prompt').value = h.prompt || ''; $('negative_prompt').value = h.negative_prompt || '';
@@ -369,7 +404,7 @@ function applySettings(h) {
   closeLightbox(); window.scrollTo({top: 0, behavior: 'smooth'});
 }
 function openLightbox(src, meta) {
-  $('lbimg').src = src;
+  $('lbimg').src = src; $('lightbox').dataset.id = meta ? meta.id : '';
   const info = $('lbinfo'); info.innerHTML = '';
   if (meta) {
     const add = (k, v) => { if (v === undefined || v === '' || v === null) return;
@@ -383,7 +418,9 @@ function openLightbox(src, meta) {
     const use = document.createElement('button'); use.className = 'primary small'; use.textContent = 'Use these settings'; use.onclick = () => applySettings(meta);
     const dl = document.createElement('a'); dl.href = src; dl.download = 'fooocusr_' + (meta.seed || 'image') + (src.startsWith('data:image/png') ? '.png' : '.jpg');
     const dlb = document.createElement('button'); dlb.className = 'ghost small'; dlb.textContent = 'Download'; dl.append(dlb);
-    btns.append(use, dl); info.append(btns);
+    const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = 'Delete';
+    del.onclick = () => deleteEntry(meta);
+    btns.append(use, dl, del); info.append(btns);
   }
   info.classList.toggle('show', !!meta);
   $('lightbox').classList.add('show');
@@ -442,7 +479,7 @@ async function generate() {
         const seeds = [...t.matchAll(/"seed":(\d+)/g)].map(m => m[1]);
         const meta = {prompt: body.prompt, negative_prompt: body.negative_prompt, styles: body.styles, width: w, height: h,
           steps: body.steps, cfg: body.cfg, scheduler: body.scheduler || ''};
-        job.result.data.forEach((img, i) => fillTile(tiles[i] || grid.appendChild(tile(w, h, '')), img.b64_json, seeds[i], meta));
+        job.result.data.forEach((img, i) => fillTile(tiles[i] || grid.appendChild(tile(w, h, '')), img.b64_json, seeds[i], Object.assign({file: img.file || ''}, meta)));
         $('ptitle').textContent = 'Done'; $('fill').style.width = '100%';
         $('pstats').textContent = `${job.result.data.length} image(s) in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
         break;

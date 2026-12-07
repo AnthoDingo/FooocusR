@@ -80,6 +80,10 @@ pub struct ImageData {
     pub revised_prompt: Option<String>,
     /// Graine utilisée (pour reproduire l'image).
     pub seed: u64,
+    /// Fichier enregistré sur le serveur, relatif à `output_dir`
+    /// (à passer à `DELETE /v1/outputs/{file}`) ; absent si non enregistré.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 pub async fn start_server(
@@ -93,6 +97,7 @@ pub async fn start_server(
         .route("/v1/jobs", post(submit_job))
         .route("/v1/jobs/:id", get(get_job).delete(cancel_job))
         .route("/v1/styles", get(list_styles))
+        .route("/v1/outputs/*file", axum::routing::delete(delete_output))
         .with_state(pipeline)
         .layer(Extension(jobs))
         .merge(crate::health::router(health));
@@ -270,6 +275,22 @@ pub async fn cancel_job(
             StatusCode::CONFLICT,
             format!("Job '{}' already finished ({})", id, format!("{:?}", s).to_lowercase()),
         )),
+    }
+}
+
+/// Supprime une image enregistrée sur le serveur (nom relatif renvoyé dans `data[].file`).
+pub async fn delete_output(
+    State(pipeline): State<Arc<DiffusionPipeline>>,
+    Path(file): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    use crate::storage::DeleteError;
+    match crate::storage::delete_output(&pipeline.config.output_dir, &file) {
+        Ok(()) => {
+            log::info!("Deleted output {}", file);
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(DeleteError::Invalid) => Err((StatusCode::BAD_REQUEST, "Invalid file name".into())),
+        Err(DeleteError::NotFound) => Err((StatusCode::NOT_FOUND, format!("Output '{}' not found", file))),
     }
 }
 

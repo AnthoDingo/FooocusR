@@ -17,6 +17,7 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
         .route("/api/jobs", post(crate::api::submit_job))
         .route("/api/jobs/:id", get(crate::api::get_job).delete(crate::api::cancel_job))
         .route("/api/styles", get(crate::api::list_styles))
+        .route("/api/outputs/*file", axum::routing::delete(crate::api::delete_output))
         .with_state(pipeline)
         .layer(Extension(jobs));
     let app = crate::security::apply(app, crate::security::shared(&config));

@@ -181,6 +181,7 @@ or `X-API-Key: <key>`.
 | `GET` | `/v1/jobs/{id}` | Job status, queue position, progress and result |
 | `DELETE` | `/v1/jobs/{id}` | Cancel a queued or running job |
 | `GET` | `/v1/styles` | List available styles |
+| `DELETE` | `/v1/outputs/{file}` | Delete a saved image (`file` = `data[].file` of a result) |
 | `GET` | `/health` | Liveness probe |
 | `GET` | `/ready` | Readiness probe (model, device, precision, uptime) |
 
