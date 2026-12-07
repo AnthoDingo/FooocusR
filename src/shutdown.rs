@@ -1,7 +1,23 @@
 //! Signal d'arrêt propre (Ctrl+C / SIGTERM) partagé par les serveurs HTTP.
 
-/// Se termine à la réception de Ctrl+C ou (Unix) SIGTERM.
+use std::sync::LazyLock;
+use tokio::sync::watch;
+
+/// Arrêt demandé par programme (ex. le gestionnaire de services Windows).
+static STOP: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+
+/// Demande l'arrêt propre des serveurs (comme Ctrl+C).
+#[allow(dead_code)] // utilisé par le service Windows
+pub fn request_stop() {
+    STOP.send_replace(true);
+}
+
+/// Se termine à la réception de Ctrl+C, (Unix) SIGTERM ou d'un `request_stop`.
 pub async fn signal() {
+    let mut stop = STOP.subscribe();
+    let requested = async move {
+        let _ = stop.wait_for(|v| *v).await;
+    };
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
             log::error!("Cannot listen for Ctrl+C: {}", e);
@@ -25,5 +41,6 @@ pub async fn signal() {
     tokio::select! {
         _ = ctrl_c => log::info!("Ctrl+C received, shutting down gracefully..."),
         _ = term => log::info!("SIGTERM received, shutting down gracefully..."),
+        _ = requested => log::info!("Stop requested, shutting down gracefully..."),
     }
 }

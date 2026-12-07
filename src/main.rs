@@ -11,6 +11,7 @@ mod pipeline;
 mod prompt_expansion;
 mod security;
 mod selftest;
+mod service;
 mod shutdown;
 mod storage;
 mod styles;
@@ -64,6 +65,28 @@ struct Args {
     #[arg(long)]
     gpus: Option<String>,
 
+    /// Install FooocusR as a system service (Windows service / systemd unit) that starts at boot,
+    /// then exit. Run as administrator / root. The service runs in the current directory and keeps
+    /// the other arguments given here (e.g. --install-service --gpus all --api-addr 0.0.0.0)
+    #[arg(long, default_value_t = false)]
+    install_service: bool,
+
+    /// Stop and remove the system service, then exit (administrator / root)
+    #[arg(long, default_value_t = false)]
+    uninstall_service: bool,
+
+    /// Service name for --install-service / --uninstall-service
+    #[arg(long, default_value = "FooocusR")]
+    service_name: String,
+
+    /// Working directory (where config.json, models/ and outputs/ are); default: current directory
+    #[arg(long)]
+    workdir: Option<PathBuf>,
+
+    /// Internal: started by the Windows service manager
+    #[arg(long, default_value_t = false, hide = true)]
+    run_as_service: bool,
+
     /// Run the self-test (device check + short generation) and exit without starting the servers.
     /// Exit codes: 0 = OK, 1 = failure, 2 = device OK but weights missing. See docs/SELFTEST.md
     #[arg(long, default_value_t = false)]
@@ -78,15 +101,57 @@ struct Args {
     self_test_size: Option<u32>,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+
+    if args.install_service || args.uninstall_service {
+        let name = args.service_name.clone();
+        let result = if args.uninstall_service {
+            service::uninstall(&name)
+        } else {
+            let workdir = match &args.workdir {
+                Some(d) => std::fs::canonicalize(d)?,
+                None => std::env::current_dir()?,
+            };
+            service::install(&name, &workdir, &service::forwarded_args())
+        };
+        if let Err(e) = result {
+            eprintln!("Error: {e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if let Some(dir) = &args.workdir {
+        std::env::set_current_dir(dir).map_err(|e| anyhow::anyhow!("cannot use --workdir {}: {}", dir.display(), e))?;
+    }
+
     if args.self_test {
         selftest::init_logger();
+    } else if args.run_as_service {
+        // Pas de console pour un service : journal dans fooocusr.log (dossier de travail).
+        let file = std::fs::OpenOptions::new().create(true).append(true).open("fooocusr.log")?;
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .target(env_logger::Target::Pipe(Box::new(file)))
+            .init();
     } else {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     }
 
+    #[cfg(windows)]
+    if args.run_as_service {
+        let name = args.service_name.clone();
+        let args = std::sync::Mutex::new(Some(args));
+        return service::run_dispatcher(&name, move || {
+            let a = args.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("service already started"))?;
+            tokio::runtime::Runtime::new()?.block_on(run(a))
+        });
+    }
+
+    tokio::runtime::Runtime::new()?.block_on(run(args))
+}
+
+async fn run(args: Args) -> anyhow::Result<()> {
     // Configuration : fichier config.json, surchargée par la ligne de commande.
     let mut config = load_or_create_config()?;
     if let Some(dir) = args.models_dir {

@@ -92,6 +92,11 @@ Command-line arguments override the values from `config.json` when they are give
 | `--self-test` | Run the self-test (device check + short generation) and exit | off |
 | `--self-test-steps <N>` | Steps for the self-test generation | `8` |
 | `--self-test-size <PX>` | Self-test image size (square, multiple of 64) | native resolution |
+| `--gpus <all\|LIST>` | Devices to use: `all`, or indices such as `0,1` (overrides `gpu_ids`) | `gpu_ids` |
+| `--install-service` | Install as a system service started at boot, then exit (admin/root) | — |
+| `--uninstall-service` | Stop and remove the system service, then exit (admin/root) | — |
+| `--service-name <NAME>` | Service name for the two options above | `FooocusR` |
+| `--workdir <DIR>` | Working directory (`config.json`, `models/`, `outputs/`) | current directory |
 | `-h`, `--help` | Print help | |
 | `-V`, `--version` | Print version | |
 
@@ -103,6 +108,31 @@ Command-line arguments override the values from `config.json` when they are give
 |---|---|
 | `FOOOCUSR_API_KEYS` | Comma-separated API keys; overrides `api_keys` from `config.json` |
 | `RUST_LOG` | Log level / filter (default `info`, e.g. `RUST_LOG=debug`) |
+
+## Multiple GPUs
+
+FooocusR loads one copy of the model on each GPU listed in `gpu_ids` (all of them by default, or `--gpus all`).
+The images of a request (`n` > 1) are generated in parallel on the free GPUs, and concurrent requests are
+spread over them. Each GPU needs enough memory for a full model copy.
+
+> A `config.json` created by an older version contains `"gpu_ids": [0]` and therefore uses a single GPU:
+> set it to `[]` or start with `--gpus all`. A warning is logged when GPUs are left unused.
+
+## Running as a service
+
+```
+# Windows (administrator terminal), from the folder containing fooocusr.exe, models\ and config.json
+fooocusr.exe --install-service --gpus all
+fooocusr.exe --uninstall-service
+
+# Linux (systemd)
+sudo ./fooocusr --install-service --gpus all
+sudo ./fooocusr --uninstall-service
+```
+
+The service starts automatically at boot, runs in the folder where it was installed (or `--workdir`) and keeps
+the other arguments given with `--install-service`. Logs go to `fooocusr.log` in that folder on Windows and to
+`journalctl -u FooocusR` on Linux. Use `--service-name` to install several instances.
 
 ## Configuration file
 
@@ -117,7 +147,7 @@ All fields are optional; missing fields take their default.
 | `sd_version` | `v1.5`, `v2.1`, `xl`, `xl_turbo` | `v1.5` |
 | `scheduler` | `dpmpp_2m_karras`, `euler_a`, `ddim` | `dpmpp_2m_karras` |
 | `precision` | `f16`, `bf16`, `f32` | `f16` |
-| `gpu_ids` | Device index to use (first entry; `0` = first GPU on CUDA builds) | `[0]` |
+| `gpu_ids` | Devices to use; `[]` = every detected GPU. One model copy is loaded per device and images/jobs are spread over them | `[]` |
 | `default_steps` | Default diffusion steps | `20` |
 | `default_cfg_scale` | Default guidance scale | `7.5` |
 | `default_seed` | Fixed default seed (`null` = random) | `null` |

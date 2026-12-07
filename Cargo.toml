@@ -26,6 +26,9 @@ png = "0.17"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
 [features]
 default = []
 # Backend NVIDIA (nécessite le CUDA toolkit / nvcc à la compilation).
