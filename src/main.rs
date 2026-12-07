@@ -59,6 +59,11 @@ struct Args {
     #[arg(long, default_value_t = false)]
     enable_swagger: bool,
 
+    /// Devices to use: "all" (every detected GPU) or a comma-separated list of indices, e.g. "0,1".
+    /// Overrides `gpu_ids` from config.json
+    #[arg(long)]
+    gpus: Option<String>,
+
     /// Run the self-test (device check + short generation) and exit without starting the servers.
     /// Exit codes: 0 = OK, 1 = failure, 2 = device OK but weights missing. See docs/SELFTEST.md
     #[arg(long, default_value_t = false)]
@@ -108,6 +113,15 @@ async fn main() -> anyhow::Result<()> {
         config.ui_port = p;
     }
 
+    if let Some(g) = &args.gpus {
+        config.gpu_ids = if g.trim().eq_ignore_ascii_case("all") {
+            Vec::new()
+        } else {
+            g.split(',').map(|x| x.trim().parse::<usize>()).collect::<Result<_, _>>()
+                .map_err(|_| anyhow::anyhow!("--gpus attend \"all\" ou une liste d'indices, ex. 0,1"))?
+        };
+    }
+
     if args.self_test {
         let opts = selftest::Options { steps: args.self_test_steps, size: args.self_test_size };
         let code = tokio::task::spawn_blocking(move || selftest::run(&config, &opts)).await?;
@@ -141,17 +155,39 @@ async fn main() -> anyhow::Result<()> {
     // /ready est donc à 200 dès que le serveur écoute.
     let health_state = health::HealthState::new();
     let t0 = std::time::Instant::now();
-    let pipeline = match DiffusionPipeline::from_config(&config) {
-        Ok(p) => Arc::new(p),
-        Err(e) => {
-            log::error!("Failed to load models from {:?}: {:#}", config.models_dir, e);
-            std::process::exit(1);
+    // Un pipeline (copie complète des poids) par appareil, chargés en parallèle.
+    let ids = core::device_manager::DeviceManager::resolve_ids(&config.gpu_ids);
+    let detected = core::device_manager::DeviceManager::list_devices().iter().filter(|d| !d.is_cpu()).count();
+    if detected > ids.len() {
+        log::warn!(
+            "{} GPU(s) detected but only {:?} used (gpu_ids in config.json); use --gpus all or set \"gpu_ids\": [] to use them all",
+            detected, ids
+        );
+    }
+    let loaded: Vec<anyhow::Result<DiffusionPipeline>> = std::thread::scope(|s| {
+        let handles: Vec<_> = ids.iter().map(|&i| {
+            let config = &config;
+            s.spawn(move || DiffusionPipeline::from_config_on(config, i))
+        }).collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("model loading panicked")))).collect()
+    });
+    let mut pipelines = Vec::new();
+    for (i, r) in ids.iter().zip(loaded) {
+        match r {
+            Ok(p) => pipelines.push(Arc::new(p)),
+            Err(e) => {
+                log::error!("Failed to load models from {:?} on device #{}: {:#}", config.models_dir, i, e);
+                std::process::exit(1);
+            }
         }
-    };
+    }
+    let pool = Arc::new(jobs::PipelinePool::new(pipelines));
+    let pipeline = Arc::clone(pool.first());
     log::info!(
-        "Models loaded in {:.1}s (device={:?}, dtype={:?})",
+        "Models loaded in {:.1}s on {} device(s) {:?} (dtype={:?})",
         t0.elapsed().as_secs_f32(),
-        pipeline.device,
+        pool.len(),
+        ids,
         pipeline.dtype
     );
     health_state.set_ready(health::ModelInfo {
@@ -161,10 +197,10 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // File de jobs : limite le nombre de générations simultanées.
-    let jobs = jobs::JobQueue::start(
-        Arc::new(jobs::PipelineGenerator(Arc::clone(&pipeline))),
-        jobs::QueueLimits::from_config(&config),
-    );
+    // Au moins un job par appareil, pour que chaque GPU ait du travail.
+    let mut limits = jobs::QueueLimits::from_config(&config);
+    limits.max_concurrent = limits.max_concurrent.max(pool.len());
+    let jobs = jobs::JobQueue::start(Arc::new(jobs::PipelineGenerator(Arc::clone(&pool))), limits);
 
     // Serveur API (toujours actif)
     let api = tokio::spawn(api::start_server(

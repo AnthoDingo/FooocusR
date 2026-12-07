@@ -31,6 +31,16 @@ impl DeviceManager {
         devices
     }
 
+    /// Indices des appareils à utiliser : `ids` tels quels, ou, si `ids` est vide,
+    /// tous les accélérateurs détectés (à défaut, le CPU seul).
+    pub fn resolve_ids(ids: &[usize]) -> Vec<usize> {
+        if !ids.is_empty() {
+            return ids.to_vec();
+        }
+        let n = Self::list_devices().iter().filter(|d| !d.is_cpu()).count();
+        if n == 0 { vec![0] } else { (0..n).collect() }
+    }
+
     /// Récupère l'appareil par son index dans `list_devices`.
     pub fn get_device(index: usize) -> Result<Device> {
         let devices = Self::list_devices();

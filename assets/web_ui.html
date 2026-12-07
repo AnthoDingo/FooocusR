@@ -94,6 +94,33 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
 .lightbox { position: fixed; inset: 0; background: #000000e6; display: none; place-items: center; z-index: 20; cursor: zoom-out; }
 .lightbox.show { display: grid; animation: fadein .2s; }
 .lightbox img { max-width: 94vw; max-height: 90vh; border-radius: 10px; box-shadow: 0 20px 60px #000; }
+.histhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hitem { position: relative; }
+.hitem .x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border-radius: 50%; font-size: 13px;
+  background: #000000aa; color: #fff; opacity: 0; transition: opacity .15s; }
+.hitem:hover .x { opacity: 1; }
+.lbwrap { display: flex; gap: 18px; align-items: center; max-width: 96vw; cursor: default; }
+.lbinfo { width: 300px; max-height: 88vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px; display: none; flex-direction: column; gap: 8px; font-size: 13px; }
+.lbinfo.show { display: flex; }
+.lbinfo .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .6px; }
+.lbinfo .v { word-break: break-word; }
+.lbinfo .btns { margin-top: 6px; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .lbwrap { flex-direction: column; } .lbinfo { width: min(94vw, 520px); max-height: 30vh; }
+  .lightbox img { max-height: 58vh; }
+}
+@media (max-width: 600px) {
+  header { padding: 10px 12px; flex-wrap: wrap; } header input { flex: 1; width: auto; min-width: 0; }
+  main { padding: 12px; gap: 12px; }
+  .card { padding: 12px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .history { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); }
+  .ptop { flex-direction: column; gap: 2px; }
+  .kbd { display: none; }
+  .controls .btns { position: sticky; bottom: 0; }
+}
+@media (hover: none) { .tile .meta, .hitem .x { opacity: 1; } }
 .kbd { font-size: 11px; color: var(--muted); text-align: center; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 @keyframes sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
@@ -167,12 +194,15 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
     </div>
     <div class="grid" id="images"></div>
     <div class="card empty" id="empty"><div class="big">✨</div>Describe an image and press <b>Generate</b>.</div>
-    <h2 id="histtitle" style="display:none">History</h2>
+    <div class="histhead" id="histtitle" style="display:none"><h2>History <span id="histcount"></span></h2>
+      <button class="ghost small" onclick="clearHistory()">Clear</button></div>
     <div class="history" id="history"></div>
   </section>
 </main>
 
-<div class="lightbox" id="lightbox" onclick="this.classList.remove('show')"><img id="lbimg" alt=""></div>
+<div class="lightbox" id="lightbox" onclick="if (event.target === this) closeLightbox()">
+  <div class="lbwrap"><img id="lbimg" alt="" onclick="closeLightbox()"><div class="lbinfo" id="lbinfo"></div></div>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -268,26 +298,99 @@ function tile(w, h, label) {
   const t = document.createElement('div'); t.className = 'tile pending';
   t.style.setProperty('--ar', w + '/' + h); t.dataset.label = label; return t;
 }
-function fillTile(t, b64, seed) {
+function fillTile(t, b64, seed, meta) {
   t.className = 'tile'; t.innerHTML = '';
   const src = 'data:image/png;base64,' + b64;
-  const img = document.createElement('img'); img.src = src; img.onclick = () => openLightbox(src);
-  const meta = document.createElement('div'); meta.className = 'meta';
+  meta = Object.assign({}, meta, {seed});
+  const img = document.createElement('img'); img.src = src; img.onclick = () => openLightbox(src, meta);
+  const bar = document.createElement('div'); bar.className = 'meta';
   const s = document.createElement('span'); s.textContent = 'seed ' + seed;
   const reuse = document.createElement('button'); reuse.className = 'ghost small'; reuse.textContent = 'Reuse seed';
   reuse.onclick = () => { $('seed').value = seed; document.querySelector('details').open = true; };
   const dl = document.createElement('a'); dl.href = src; dl.download = `fooocusr_${seed}.png`;
   const dlb = document.createElement('button'); dlb.className = 'ghost small'; dlb.textContent = 'Save'; dl.append(dlb);
-  meta.append(s, reuse, dl); t.append(img, meta);
-  addHistory(src);
+  bar.append(s, reuse, dl); t.append(img, bar);
+  addHistory(src, meta);
 }
-function addHistory(src) {
-  $('histtitle').style.display = '';
-  const i = document.createElement('img'); i.src = src; i.onclick = () => openLightbox(src);
-  $('history').prepend(i);
-  while ($('history').children.length > 48) $('history').lastChild.remove();
+// ---------- persistent history (localStorage) ----------
+const HKEY = 'fooocusr_history', HMAX = 60;
+let hist = [];
+try { hist = JSON.parse(localStorage.getItem(HKEY) || '[]'); } catch (e) { hist = []; }
+function saveHistory() {
+  // Drop the oldest entries until the list fits the browser quota (~5 MB).
+  while (true) {
+    try { localStorage.setItem(HKEY, JSON.stringify(hist)); return; }
+    catch (e) { if (!hist.length) return; hist.pop(); }
+  }
 }
-function openLightbox(src) { $('lbimg').src = src; $('lightbox').classList.add('show'); }
+// PNG → JPEG to keep each entry small (~50-150 KB instead of ~400 KB).
+function toJpeg(src) {
+  return new Promise(res => {
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight;
+      c.getContext('2d').drawImage(im, 0, 0); res(c.toDataURL('image/jpeg', 0.85));
+    };
+    im.onerror = () => res(src); im.src = src;
+  });
+}
+async function addHistory(src, meta) {
+  const entry = Object.assign({id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), ts: Date.now(), img: await toJpeg(src)}, meta);
+  hist.unshift(entry);
+  hist.length = Math.min(hist.length, HMAX);
+  saveHistory(); renderHistory();
+}
+function renderHistory() {
+  const box = $('history'); box.innerHTML = '';
+  $('histtitle').style.display = hist.length ? '' : 'none';
+  $('histcount').textContent = hist.length ? '· ' + hist.length : '';
+  for (const h of hist) {
+    const d = document.createElement('div'); d.className = 'hitem';
+    const i = document.createElement('img'); i.src = h.img; i.loading = 'lazy'; i.title = h.prompt || '';
+    i.onclick = () => openLightbox(h.img, h);
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = 'Remove';
+    x.onclick = e => { e.stopPropagation(); hist = hist.filter(e2 => e2.id !== h.id); saveHistory(); renderHistory(); };
+    d.append(i, x); box.append(d);
+  }
+}
+function clearHistory() {
+  if (!confirm('Delete the whole history stored in this browser?')) return;
+  hist = []; saveHistory(); renderHistory();
+}
+function applySettings(h) {
+  $('prompt').value = h.prompt || ''; $('negative_prompt').value = h.negative_prompt || '';
+  if (h.width) { $('width').value = h.width; $('height').value = h.height; markRatio(); }
+  if (h.steps) { $('steps').value = h.steps; $('steps_o').value = h.steps; }
+  if (h.cfg) { $('cfg').value = h.cfg; $('cfg_o').value = h.cfg; }
+  $('scheduler').value = h.scheduler || '';
+  $('seed').value = h.seed || '';
+  selectedStyles = new Set(h.styles || []); renderStyles();
+  document.querySelector('details').open = true;
+  closeLightbox(); window.scrollTo({top: 0, behavior: 'smooth'});
+}
+function openLightbox(src, meta) {
+  $('lbimg').src = src;
+  const info = $('lbinfo'); info.innerHTML = '';
+  if (meta) {
+    const add = (k, v) => { if (v === undefined || v === '' || v === null) return;
+      const a = document.createElement('div'); a.className = 'k'; a.textContent = k;
+      const b = document.createElement('div'); b.className = 'v'; b.textContent = v; info.append(a, b); };
+    add('Prompt', meta.prompt); add('Negative', meta.negative_prompt);
+    add('Styles', (meta.styles || []).join(', ')); add('Size', meta.width ? meta.width + ' × ' + meta.height : '');
+    add('Seed', meta.seed); add('Steps / CFG', (meta.steps || '?') + ' / ' + (meta.cfg || '?'));
+    add('Sampler', meta.scheduler || 'server default'); add('Date', meta.ts ? new Date(meta.ts).toLocaleString() : '');
+    const btns = document.createElement('div'); btns.className = 'btns';
+    const use = document.createElement('button'); use.className = 'primary small'; use.textContent = 'Use these settings'; use.onclick = () => applySettings(meta);
+    const dl = document.createElement('a'); dl.href = src; dl.download = 'fooocusr_' + (meta.seed || 'image') + (src.startsWith('data:image/png') ? '.png' : '.jpg');
+    const dlb = document.createElement('button'); dlb.className = 'ghost small'; dlb.textContent = 'Download'; dl.append(dlb);
+    btns.append(use, dl); info.append(btns);
+  }
+  info.classList.toggle('show', !!meta);
+  $('lightbox').classList.add('show');
+}
+function closeLightbox() { $('lightbox').classList.remove('show'); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+renderHistory();
 
 // ---------- generation ----------
 async function generate() {
@@ -331,14 +434,15 @@ async function generate() {
       } else if (job.status === 'running') {
         const p = job.progress;
         if (p && p.total) {
-          const per = p.total / nImages, idx = Math.min(nImages, Math.floor(p.step / per) + 1);
-          setProgress(nImages > 1 ? `Denoising image ${idx} of ${nImages}` : 'Denoising', p.step, p.total);
-          tiles.forEach((tl, i) => { if (tl.classList.contains('pending'))
-            tl.dataset.label = i + 1 < idx ? 'Decoding…' : i + 1 === idx ? Math.round(100 * (p.step - i * per) / per) + '%' : 'Waiting'; });
+          setProgress(nImages > 1 ? `Denoising ${nImages} images` : 'Denoising', p.step, p.total);
+          const pct = Math.round(100 * p.step / p.total) + '%';
+          tiles.forEach(tl => { if (tl.classList.contains('pending')) tl.dataset.label = pct; });
         } else setProgress('Loading model…');
       } else if (job.status === 'succeeded') {
         const seeds = [...t.matchAll(/"seed":(\d+)/g)].map(m => m[1]);
-        job.result.data.forEach((img, i) => fillTile(tiles[i] || grid.appendChild(tile(w, h, '')), img.b64_json, seeds[i]));
+        const meta = {prompt: body.prompt, negative_prompt: body.negative_prompt, styles: body.styles, width: w, height: h,
+          steps: body.steps, cfg: body.cfg, scheduler: body.scheduler || ''};
+        job.result.data.forEach((img, i) => fillTile(tiles[i] || grid.appendChild(tile(w, h, '')), img.b64_json, seeds[i], meta));
         $('ptitle').textContent = 'Done'; $('fill').style.width = '100%';
         $('pstats').textContent = `${job.result.data.length} image(s) in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
         break;

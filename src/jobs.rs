@@ -13,7 +13,7 @@ use base64::Engine as _;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, Notify};
 
@@ -36,60 +36,179 @@ pub struct GenerationJob {
 }
 
 /// Progress callback: `(done, total)` ; returns `false` to request cancellation.
-pub type Progress<'a> = &'a dyn Fn(usize, usize) -> bool;
+pub type Progress<'a> = &'a (dyn Fn(usize, usize) -> bool + Sync);
 
 /// Runs a job synchronously (called on a blocking thread).
 pub trait Generator: Send + Sync + 'static {
     fn generate(&self, job: &GenerationJob, progress: Progress<'_>) -> anyhow::Result<GenerationResponse>;
 }
 
-/// Generator backed by the real diffusion pipeline.
-pub struct PipelineGenerator(pub Arc<DiffusionPipeline>);
+/// Pipelines chargés (un par appareil) ; chaque génération en emprunte un.
+pub struct PipelinePool {
+    pipelines: Vec<Arc<DiffusionPipeline>>,
+    free: Mutex<Vec<usize>>,
+    available: Condvar,
+}
+
+impl PipelinePool {
+    pub fn new(pipelines: Vec<Arc<DiffusionPipeline>>) -> Self {
+        assert!(!pipelines.is_empty(), "au moins un pipeline");
+        // Ordre inverse : `pop` rend d'abord le premier appareil.
+        let free = (0..pipelines.len()).rev().collect();
+        Self { pipelines, free: Mutex::new(free), available: Condvar::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.pipelines.len()
+    }
+
+    pub fn first(&self) -> &Arc<DiffusionPipeline> {
+        &self.pipelines[0]
+    }
+
+    /// Attend un pipeline libre ; `None` si `cancelled()` devient vrai entre-temps.
+    fn checkout(&self, cancelled: &dyn Fn() -> bool) -> Option<PoolGuard<'_>> {
+        let mut free = self.free.lock().unwrap();
+        loop {
+            if cancelled() {
+                return None;
+            }
+            if let Some(i) = free.pop() {
+                return Some(PoolGuard { pool: self, index: i });
+            }
+            free = self.available.wait_timeout(free, Duration::from_millis(200)).unwrap().0;
+        }
+    }
+}
+
+struct PoolGuard<'a> {
+    pool: &'a PipelinePool,
+    index: usize,
+}
+
+impl PoolGuard<'_> {
+    fn pipeline(&self) -> &DiffusionPipeline {
+        &self.pool.pipelines[self.index]
+    }
+}
+
+impl Drop for PoolGuard<'_> {
+    fn drop(&mut self) {
+        self.pool.free.lock().unwrap().push(self.index);
+        self.pool.available.notify_one();
+    }
+}
+
+/// Generator backed by the real diffusion pipelines: the `n` images of a job
+/// are spread over the free devices and generated in parallel.
+pub struct PipelineGenerator(pub Arc<PipelinePool>);
+
+impl PipelineGenerator {
+    fn one_image(&self, p: &DiffusionPipeline, job: &GenerationJob, i: usize, cb: &dyn Fn(usize, usize) -> bool) -> anyhow::Result<ImageData> {
+        let params = GenerationParams {
+            prompt: job.prompt.clone(),
+            negative_prompt: job.negative_prompt.clone(),
+            steps: job.steps,
+            cfg: job.cfg,
+            width: Some(job.width),
+            height: Some(job.height),
+            seed: Some(job.base_seed.wrapping_add(i as u64)),
+            scheduler: job.scheduler.clone(),
+        };
+        let (image, seed) = p.generate_with_progress(&params, cb)?;
+        let conf = &p.config;
+        let meta = crate::storage::ImageMetadata {
+            prompt: job.prompt.clone(),
+            negative_prompt: job.negative_prompt.clone(),
+            styles: job.styles.clone(),
+            seed,
+            steps: job.steps.unwrap_or(conf.default_steps).max(1),
+            cfg: job.cfg.unwrap_or(conf.default_cfg_scale),
+            scheduler: job.scheduler.clone().unwrap_or_else(|| conf.scheduler.clone()),
+            width: job.width,
+            height: job.height,
+            sd_version: conf.sd_version.clone(),
+        };
+        let png = crate::utils::tensor_to_png_with_metadata(&image, &meta.to_pairs())?;
+        if conf.save_outputs {
+            // Un échec d'écriture ne fait pas échouer la génération.
+            match crate::storage::save_png(&conf.output_dir, seed, &png) {
+                Ok(path) => log::info!("Saved {}", path.display()),
+                Err(e) => log::error!("Could not save image to {:?}: {:#}", conf.output_dir, e),
+            }
+        }
+        Ok(ImageData {
+            b64_json: base64::engine::general_purpose::STANDARD.encode(png),
+            revised_prompt: Some(job.prompt.clone()),
+            seed,
+        })
+    }
+}
 
 impl Generator for PipelineGenerator {
     fn generate(&self, job: &GenerationJob, progress: Progress<'_>) -> anyhow::Result<GenerationResponse> {
-        let mut data = Vec::with_capacity(job.n as usize);
-        for i in 0..job.n as usize {
-            let params = GenerationParams {
-                prompt: job.prompt.clone(),
-                negative_prompt: job.negative_prompt.clone(),
-                steps: job.steps,
-                cfg: job.cfg,
-                width: Some(job.width),
-                height: Some(job.height),
-                seed: Some(job.base_seed.wrapping_add(i as u64)),
-                scheduler: job.scheduler.clone(),
-            };
-            // Overall progress across the n images.
-            let n = job.n as usize;
-            let cb = |step: usize, total: usize| progress(i * total + step, n * total);
-            let (image, seed) = self.0.generate_with_progress(&params, &cb)?;
-            let conf = &self.0.config;
-            let meta = crate::storage::ImageMetadata {
-                prompt: job.prompt.clone(),
-                negative_prompt: job.negative_prompt.clone(),
-                styles: job.styles.clone(),
-                seed,
-                steps: job.steps.unwrap_or(conf.default_steps).max(1),
-                cfg: job.cfg.unwrap_or(conf.default_cfg_scale),
-                scheduler: job.scheduler.clone().unwrap_or_else(|| conf.scheduler.clone()),
-                width: job.width,
-                height: job.height,
-                sd_version: conf.sd_version.clone(),
-            };
-            let png = crate::utils::tensor_to_png_with_metadata(&image, &meta.to_pairs())?;
-            if conf.save_outputs {
-                // Un échec d'écriture ne fait pas échouer la génération.
-                match crate::storage::save_png(&conf.output_dir, seed, &png) {
-                    Ok(path) => log::info!("Saved {}", path.display()),
-                    Err(e) => log::error!("Could not save image to {:?}: {:#}", conf.output_dir, e),
+        let n = job.n.max(1) as usize;
+        // Avancement global : somme des étapes de chaque image.
+        let steps: Mutex<Vec<(usize, usize)>> = Mutex::new(vec![(0, 1); n]);
+        let cancelled = AtomicBool::new(false);
+        let report = |i: Option<usize>, step: usize, total: usize| -> bool {
+            let (done, all) = {
+                let mut v = steps.lock().unwrap();
+                if let Some(i) = i {
+                    v[i] = (step, total.max(1));
                 }
+                let per = v.iter().map(|x| x.1).max().unwrap_or(1);
+                (v.iter().map(|x| x.0).sum::<usize>(), per * n)
+            };
+            let keep = progress(done, all) && !cancelled.load(Ordering::SeqCst);
+            if !keep {
+                cancelled.store(true, Ordering::SeqCst);
             }
-            data.push(ImageData {
-                b64_json: base64::engine::general_purpose::STANDARD.encode(png),
-                revised_prompt: Some(job.prompt.clone()),
-                seed,
-            });
+            keep
+        };
+        let next = AtomicUsize::new(0);
+        let results: Mutex<Vec<Option<anyhow::Result<ImageData>>>> = Mutex::new((0..n).map(|_| None).collect());
+        let workers = n.min(self.0.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    // Relit l'état d'annulation du job sans changer l'avancement.
+                    let is_cancelled = || !report(None, 0, 0);
+                    let Some(guard) = self.0.checkout(&is_cancelled) else { return };
+                    loop {
+                        let i = next.fetch_add(1, Ordering::SeqCst);
+                        if i >= n || cancelled.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let cb = |step: usize, total: usize| report(Some(i), step, total);
+                        let r = self.one_image(guard.pipeline(), job, i, &cb);
+                        if r.is_err() {
+                            cancelled.store(true, Ordering::SeqCst);
+                        }
+                        results.lock().unwrap()[i] = Some(r);
+                    }
+                });
+            }
+        });
+        let mut data = Vec::with_capacity(n);
+        let mut first_err = None;
+        for r in results.into_inner().unwrap() {
+            match r {
+                Some(Ok(img)) => data.push(img),
+                // Préfère une vraie erreur à l'annulation qu'elle a provoquée chez les autres.
+                Some(Err(e)) => {
+                    if first_err.as_ref().map_or(true, |f: &anyhow::Error| f.is::<Cancelled>()) {
+                        first_err = Some(e);
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        if data.len() < n {
+            return Err(Cancelled.into());
         }
         Ok(GenerationResponse { data, created: unix_now() })
     }

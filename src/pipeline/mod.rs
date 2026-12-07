@@ -59,13 +59,21 @@ impl DiffusionPipeline {
     /// Charge les modèles depuis `config.models_dir` :
     /// `unet.safetensors`, `vae.safetensors` et `clip/{tokenizer.json,model.safetensors}`
     /// (+ `clip2/{tokenizer.json,model.safetensors}` pour SDXL).
+    #[allow(dead_code)] // API publique conservée (tests, autres appelants)
     pub fn from_config(config: &Config) -> anyhow::Result<Self> {
+        let index = config.gpu_ids.first().copied().unwrap_or(0);
+        Self::from_config_on(config, index)
+    }
+
+    /// Comme `from_config`, sur l'appareil `index` de `DeviceManager::list_devices`.
+    pub fn from_config_on(config: &Config, index: usize) -> anyhow::Result<Self> {
         let dir = &config.models_dir;
         Self::new(
             &dir.join("unet.safetensors"),
             &dir.join("clip"),
             &dir.join("vae.safetensors"),
             config,
+            index,
         )
     }
 
@@ -74,11 +82,8 @@ impl DiffusionPipeline {
         clip_dir: &std::path::Path,
         vae_path: &std::path::Path,
         config: &Config,
+        index: usize,
     ) -> anyhow::Result<Self> {
-        let index = *config.gpu_ids.first().ok_or_else(|| anyhow::anyhow!("gpu_ids est vide"))?;
-        if config.gpu_ids.len() > 1 {
-            log::warn!("Plusieurs appareils configurés : seul l'index {} est utilisé", index);
-        }
         let device = DeviceManager::get_device(index)?;
 
         let dtype = match config.precision.as_str() {

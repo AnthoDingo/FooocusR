@@ -121,7 +121,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             device_type: DeviceType::Cpu,
-            gpu_ids: vec![0], // index dans DeviceManager::list_devices (0 = GPU si compilé avec cuda/metal, sinon CPU)
+            gpu_ids: Vec::new(), // vide = tous les GPU détectés ; sinon indices dans DeviceManager::list_devices
             models_dir: PathBuf::from("models"),
             output_dir: PathBuf::from("outputs"),
             default_steps: 20,
