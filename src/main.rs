@@ -23,15 +23,15 @@ use crate::pipeline::DiffusionPipeline;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Dossier des modèles (unet.safetensors, vae.safetensors, clip/tokenizer.json)
+    /// Models directory (unet.safetensors, vae.safetensors, clip/, clip2/ for SDXL)
     #[arg(short, long)]
     models_dir: Option<PathBuf>,
 
-    /// Nombre d'étapes de diffusion par défaut
+    /// Default number of diffusion steps
     #[arg(short, long)]
     steps: Option<u32>,
 
-    /// Force de guidage par défaut (CFG Scale)
+    /// Default guidance scale (CFG)
     #[arg(short, long)]
     cfg: Option<f32>,
 
@@ -43,7 +43,7 @@ struct Args {
     #[arg(long)]
     api_addr: Option<String>,
 
-    /// API Port
+    /// API listen port (default from config: 8080)
     #[arg(long)]
     api_port: Option<u16>,
 
@@ -51,7 +51,7 @@ struct Args {
     #[arg(long)]
     ui_addr: Option<String>,
 
-    /// UI Port
+    /// Web UI listen port (default from config: 7860)
     #[arg(long)]
     ui_port: Option<u16>,
 
@@ -59,16 +59,16 @@ struct Args {
     #[arg(long, default_value_t = false)]
     enable_swagger: bool,
 
-    /// Auto-test (GPU + courte génération) puis sortie, sans démarrer les serveurs.
-    /// Codes : 0 = OK, 1 = échec, 2 = appareil OK mais poids absents. Voir docs/SELFTEST.md.
+    /// Run the self-test (device check + short generation) and exit without starting the servers.
+    /// Exit codes: 0 = OK, 1 = failure, 2 = device OK but weights missing. See docs/SELFTEST.md
     #[arg(long, default_value_t = false)]
     self_test: bool,
 
-    /// Nombre d'étapes de l'auto-test
+    /// Number of steps for the self-test generation
     #[arg(long, default_value_t = 8)]
     self_test_steps: u32,
 
-    /// Taille (carrée, multiple de 64) de l'image de l'auto-test ; défaut = résolution native
+    /// Self-test image size (square, multiple of 64); default = native resolution of the model
     #[arg(long)]
     self_test_size: Option<u32>,
 }
