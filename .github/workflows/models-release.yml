@@ -6,12 +6,18 @@ name: Package model weights
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - .github/workflows/models-release.yml
       - .github/scripts/convert_marian.py
 
 permissions:
   contents: write
+
+# Une seule publication à la fois (les envois d'assets concurrents échouent).
+concurrency:
+  group: models-release
+  cancel-in-progress: false
 
 jobs:
   sd15:
