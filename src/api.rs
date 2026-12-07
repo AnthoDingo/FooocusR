@@ -23,6 +23,8 @@ pub struct GenerationRequest {
     pub styles: Option<Vec<String>>,
     /// Append descriptive words to the prompt ("Fooocus V2"-like).
     pub prompt_expansion: Option<bool>,
+    /// Translate a non-English prompt to English first (default: config `auto_translate`).
+    pub translate: Option<bool>,
     pub n: Option<u32>,
     pub size: Option<SizeParam>,
     pub seed: Option<u64>,
@@ -174,16 +176,43 @@ pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> 
     }).map_err(bad)?;
     let base_seed = pipeline.resolve_seed(payload.seed);
 
+    // Traduction automatique (avant les styles, dont les gabarits sont en anglais).
+    let models_dir = &pipeline.config.models_dir;
+    let wants_translation = payload.translate.unwrap_or(pipeline.config.auto_translate);
+    let (mut user_prompt, mut user_negative) = (payload.prompt.clone(), payload.negative_prompt.clone().unwrap_or_default());
+    if wants_translation {
+        if crate::translate::available(models_dir) {
+            let run = || -> anyhow::Result<()> {
+                let (p, lang) = crate::translate::auto(models_dir, &user_prompt)?;
+                if let Some(lang) = lang {
+                    log::info!("Prompt translated from {}: '{}' -> '{}'", lang, user_prompt, p);
+                }
+                user_prompt = p;
+                let (n, lang) = crate::translate::auto(models_dir, &user_negative)?;
+                if lang.is_some() {
+                    user_negative = n;
+                }
+                Ok(())
+            };
+            tokio::task::block_in_place(run).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Translation failed: {e:#}")))?;
+        } else if payload.translate == Some(true) {
+            return Err(bad(format!(
+                "translate=true but the translation model is missing from {}",
+                models_dir.join("translate").display()
+            )));
+        }
+    }
+
     let style_names = crate::styles::requested_styles(payload.style.as_deref(), payload.styles.as_deref());
     let (mut prompt, style_negative) = crate::styles::registry()
-        .apply(&payload.prompt, &style_names)
+        .apply(&user_prompt, &style_names)
         .map_err(bad)?;
     if crate::prompt_expansion::is_enabled(payload.prompt_expansion) {
         prompt = crate::prompt_expansion::default_expander().expand(&prompt, base_seed);
     }
     let style = style_names.join(",");
     // Négatif utilisateur + négatifs des styles
-    let negative_prompt = [payload.negative_prompt.unwrap_or_default(), style_negative]
+    let negative_prompt = [user_negative, style_negative]
         .into_iter()
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()

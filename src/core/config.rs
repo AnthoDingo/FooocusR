@@ -53,6 +53,10 @@ pub struct Config {
     /// Enable prompt expansion by default (requests may override).
     #[serde(default)]
     pub prompt_expansion: bool,
+    /// Translate non-English prompts to English (local model in models_dir/translate/)
+    /// by default; requests may override with `translate`.
+    #[serde(default = "default_true")]
+    pub auto_translate: bool,
 
     // Security
     /// API keys; if non-empty, /v1/* and the UI's /api/* require one.
@@ -141,6 +145,7 @@ impl Default for Config {
             enable_swagger: false,
             styles_dir: None,
             prompt_expansion: false,
+            auto_translate: true,
             api_keys: Vec::new(),
             cors_allowed_origins: Vec::new(),
             rate_limit_per_minute: default_rate_limit(),

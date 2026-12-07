@@ -8,6 +8,7 @@ on:
   push:
     paths:
       - .github/workflows/models-release.yml
+      - .github/scripts/convert_marian.py
 
 permissions:
   contents: write
@@ -41,3 +42,34 @@ jobs:
               --title "Model weights: Stable Diffusion 1.5" \
               --notes "Stable Diffusion 1.5 weights (fp16) in the layout FooocusR expects. Unzip next to fooocusr.exe and run with --models-dir models. Licensed under CreativeML Open RAIL-M (included in the zip)."
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber fooocusr-models-sd15.zip fooocusr-models-sd15.zip.sha256
+
+  translate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Convert translation models
+        run: |
+          set -euo pipefail
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers sentencepiece protobuf safetensors tokenizers huggingface_hub
+          python -I .github/scripts/convert_marian.py Helsinki-NLP/opus-mt-ROMANCE-en models/translate/romance
+          python -I .github/scripts/convert_marian.py Helsinki-NLP/opus-mt-de-en models/translate/de
+          python -I .github/scripts/convert_marian.py Helsinki-NLP/opus-mt-pl-en models/translate/pl
+          python -I .github/scripts/convert_marian.py Helsinki-NLP/opus-mt-mul-en models/translate/mul
+          zip -r fooocusr-models-translate.zip models
+          sha256sum fooocusr-models-translate.zip | tee fooocusr-models-translate.zip.sha256
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=models-translate
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Model weights: prompt translation (many languages -> English)" \
+              --notes "Helsinki-NLP opus-mt models converted for FooocusR: ROMANCE-en (fr, es, it, pt, ro, ca, gl), de-en, pl-en and mul-en (100+ other languages). Unzip next to fooocusr.exe: it adds models/translate/. Licensed CC-BY 4.0 (see the README.md of each model)."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber fooocusr-models-translate.zip fooocusr-models-translate.zip.sha256

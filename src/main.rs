@@ -15,6 +15,7 @@ mod service;
 mod shutdown;
 mod storage;
 mod styles;
+mod translate;
 mod utils;
 mod web_ui;
 

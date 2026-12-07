@@ -109,6 +109,19 @@ Command-line arguments override the values from `config.json` when they are give
 | `FOOOCUSR_API_KEYS` | Comma-separated API keys; overrides `api_keys` from `config.json` |
 | `RUST_LOG` | Log level / filter (default `info`, e.g. `RUST_LOG=debug`) |
 
+## Prompts in other languages
+
+Stable Diffusion only really understands English. FooocusR detects the language of the prompt and, when it is
+not English, translates it locally before generating, with Helsinki-NLP opus-mt models (~150 MB each, CPU, no
+network): dedicated models for French, Spanish, Italian, Portuguese, Romanian, Catalan (`romance`), German (`de`)
+and Polish (`pl`), and a multilingual model (`mul`) for 100+ other languages.
+
+Download `fooocusr-models-translate.zip` from the
+[models-translate release](https://github.com/FrApp42/FooocusR/releases/tag/models-translate) and unzip it next to
+`fooocusr.exe` (it adds `models/translate/`). Translation is on by default (`auto_translate` in `config.json`,
+`translate` field per request, checkbox in the web UI); without the model, prompts are used as they are.
+Translation quality is that of a small model: short, simple prompts work best.
+
 ## Multiple GPUs
 
 FooocusR loads one copy of the model on each GPU listed in `gpu_ids` (all of them by default, or `--gpus all`).
@@ -158,6 +171,7 @@ All fields are optional; missing fields take their default.
 | `enable_swagger` | Serve `/swagger.yaml` and `/docs` | `false` |
 | `styles_dir` | Folder with user style files (`*.json`) | `<models_dir>/../styles` |
 | `prompt_expansion` | Expand prompts by default | `false` |
+| `auto_translate` | Translate non-English prompts to English (needs `models/translate/`) | `true` |
 | `api_keys` | API keys; if non-empty, `/v1/*` and `/api/*` require one | `[]` |
 | `cors_allowed_origins` | Allowed CORS origins (`[]` = same origin only, `["*"]` = any) | `[]` |
 | `rate_limit_per_minute` | Max POST requests per minute per key or IP (`0` = unlimited) | `30` |
@@ -192,6 +206,7 @@ or `X-API-Key: <key>`.
 | `prompt` | string | **Required.** Text prompt (max 2000 characters) |
 | `negative_prompt` | string | What to avoid in the image |
 | `styles` | string[] | Styles applied in order (see `GET /v1/styles`) |
+| `translate` | bool | Translate a non-English prompt to English first (default: `auto_translate`) |
 | `style` | string | Single style (legacy, merged with `styles`) |
 | `prompt_expansion` | bool | Append descriptive words to the prompt |
 | `size` | `[w, h]` or `"WxH"` | Image size, multiples of 64, max 2048 |

@@ -32,10 +32,10 @@ main { display: grid; gap: 18px; padding: 18px 22px; max-width: 2400px; margin: 
 .controls { grid-area: side; } .promptbar { grid-area: prompt; } .stage { grid-area: stage; }
 @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "prompt" "side" "stage"; grid-template-rows: none; } }
 .promptbar { display: flex; flex-direction: column; gap: 10px; }
-.prompts { display: grid; gap: 12px; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 190px; align-items: end; }
+.prompts { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) 190px; align-items: end; }
 .pactions { display: flex; flex-direction: column; gap: 6px; }
 .pactions .btns { flex-direction: column; } .pactions button { width: 100%; }
-@media (max-width: 1300px) { .prompts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .pactions { grid-column: 1 / -1; } .pactions .btns { flex-direction: row; } .pactions button { width: auto; } .pactions .primary { flex: 3; } .pactions .ghost { flex: 1; } }
+@media (max-width: 1100px) { .prompts { grid-template-columns: minmax(0, 1fr); } .pactions { grid-column: 1 / -1; } .pactions .btns { flex-direction: row; } .pactions button { width: auto; } .pactions .primary { flex: 3; } .pactions .ghost { flex: 1; } }
 @media (max-width: 700px) { .prompts { grid-template-columns: minmax(0, 1fr); } }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .controls { display: flex; flex-direction: column; gap: 14px; align-self: start; position: sticky; top: 76px;
@@ -156,10 +156,6 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
         <label class="t" for="prompt">Prompt</label>
         <textarea id="prompt" rows="3" placeholder="A cozy cabin in a snowy forest at dusk, warm light…"></textarea>
       </div>
-      <div class="pneg">
-        <label class="t" for="negative_prompt">Negative prompt</label>
-        <textarea id="negative_prompt" rows="3" placeholder="blurry, low quality"></textarea>
-      </div>
       <div class="pactions">
         <div class="btns">
           <button class="primary" id="go" onclick="generate()">Generate</button>
@@ -198,6 +194,9 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
           <select id="scheduler"><option value="">Server default</option><option value="dpmpp_2m_karras">DPM++ 2M Karras</option>
           <option value="euler_a">Euler ancestral</option><option value="ddim">DDIM</option></select></div>
         <div><label class="t" for="seed">Seed</label><input type="text" id="seed" placeholder="random" inputmode="numeric"></div>
+        <div><label class="t" for="negative_prompt">Negative prompt</label>
+          <textarea id="negative_prompt" rows="3">low quality, worst quality, blurry, jpeg artifacts, watermark, text, signature, deformed, bad anatomy, extra fingers, cropped</textarea></div>
+        <label class="switch" title="Prompts written in another language (French, Spanish, German…) are translated to English by a local model"><input type="checkbox" id="translate" checked> Auto-translate prompt to English</label>
         <label class="switch"><input type="checkbox" id="expansion"> Prompt expansion</label>
       </div>
     </details>
@@ -285,7 +284,9 @@ async function loadStyles() {
   try {
     const r = await fetch('/api/styles', {headers: authHeaders()});
     if (r.status === 401) { showError('API key required (401)'); setDot(); return; }
-    allStyles = await r.json(); showError(''); setDot('ok'); renderStyles();
+    allStyles = await r.json(); showError(''); setDot('ok');
+    if (!selectedStyles.size && allStyles.some(s => s.name === 'general')) selectedStyles.add('general');
+    renderStyles();
   } catch (e) { setDot(); showError('Server unreachable'); }
 }
 loadStyles();
@@ -438,7 +439,7 @@ async function generate() {
   const body = {
     prompt: $('prompt').value, negative_prompt: $('negative_prompt').value,
     size: [w, h], n: nImages, styles: [...selectedStyles],
-    prompt_expansion: $('expansion').checked,
+    prompt_expansion: $('expansion').checked, translate: $('translate').checked,
     steps: parseInt($('steps').value), cfg: parseFloat($('cfg').value),
   };
   if ($('scheduler').value) body.scheduler = $('scheduler').value;
