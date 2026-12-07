@@ -145,8 +145,11 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: va
 <header>
   <span class="status-dot" id="dot"></span><span class="logo">FooocusR</span>
   <span class="spacer"></span>
-  <input type="password" id="apikey" placeholder="API key (if required)">
-  <button class="ghost small" onclick="saveKey()">Save</button>
+  <!-- Shown only when the server requires an API key (placeholder replaced by the server). -->
+  <span id="keybox" style="display:contents" data-auth="__FOOOCUSR_AUTH__">
+    <input type="password" id="apikey" placeholder="API key">
+    <button class="ghost small" onclick="saveKey()">Save</button>
+  </span>
 </header>
 
 <main>
@@ -225,7 +228,8 @@ const KEY = 'fooocusr_api_key';
 let currentJob = null, nImages = 1, selectedStyles = new Set(), allStyles = [];
 
 // ---------- auth ----------
-$('apikey').value = localStorage.getItem(KEY) || '';
+if ($('keybox').dataset.auth === 'false') $('keybox').remove();
+else $('apikey').value = localStorage.getItem(KEY) || '';
 function authHeaders(extra) {
   const h = Object.assign({}, extra || {});
   const k = localStorage.getItem(KEY);

@@ -10,8 +10,13 @@ use axum::{
 use std::sync::Arc;
 
 pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQueue>, config: Config) -> anyhow::Result<()> {
+    // Le champ de clé API n'est affiché que si le serveur en exige une.
+    let auth_required = !crate::security::effective_keys(&config).is_empty();
+    let page: &'static str = Box::leak(
+        include_str!("../assets/web_ui.html").replace("__FOOOCUSR_AUTH__", if auth_required { "true" } else { "false" }).into_boxed_str(),
+    );
     let app = Router::new()
-        .route("/", get(handler))
+        .route("/", get(move || async move { Html(page) }))
         // Même logique que l'API OpenAI-compatible
         .route("/api/generate", post(crate::api::handle_generation))
         .route("/api/jobs", post(crate::api::submit_job))
@@ -30,6 +35,4 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
     Ok(())
 }
 
-async fn handler() -> Html<&'static str> {
-    Html(include_str!("../assets/web_ui.html"))
-}
+
