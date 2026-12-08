@@ -1,0 +1,66 @@
+name: Package Juggernaut XL
+
+# Converts Juggernaut XL v8 (the default model of Fooocus) to the layout FooocusR
+# reads and publishes it as the models-juggernaut-xl release, split into zips that
+# each stay under GitHub's 2 GiB asset limit. Unzip all of them in the same folder.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/models-juggernaut.yml
+      - .github/scripts/convert_sdxl_checkpoint.py
+
+permissions:
+  contents: write
+
+concurrency:
+  group: models-juggernaut
+  cancel-in-progress: false
+
+jobs:
+  juggernaut:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Convert
+        run: |
+          set -euo pipefail
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers safetensors huggingface_hub accelerate
+          curl -fSL --retry 4 -o juggernaut.safetensors \
+            https://huggingface.co/lllyasviel/fav_models/resolve/main/fav/juggernautXL_v8Rundiffusion.safetensors
+          python -I .github/scripts/convert_sdxl_checkpoint.py juggernaut.safetensors models-xl 1500
+          df -h /
+
+      - name: Zip
+        run: |
+          set -euo pipefail
+          i=1
+          for f in models-xl/unet-*.safetensors; do
+            zip -0 "fooocusr-models-juggernaut-xl-part$i.zip" "$f"
+            rm "$f"
+            i=$((i + 1))
+          done
+          zip -0 -r "fooocusr-models-juggernaut-xl-part$i.zip" models-xl
+          ls -l fooocusr-models-juggernaut-xl-part*.zip
+          sha256sum fooocusr-models-juggernaut-xl-part*.zip | tee fooocusr-models-juggernaut-xl.sha256
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=models-juggernaut-xl
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Model weights: Juggernaut XL v8 (SDXL, Fooocus default model)" \
+              --notes "Juggernaut XL v8 (RunDiffusion), the default model of Fooocus, converted for FooocusR (f16, UNet split in shards) with the sdxl-vae-fp16-fix VAE. Download every part and unzip them all in the same folder: they make a models-xl/ folder. Start FooocusR with --models-dir models-xl (SDXL is detected automatically). License: CreativeML Open RAIL++-M."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber fooocusr-models-juggernaut-xl-part*.zip fooocusr-models-juggernaut-xl.sha256

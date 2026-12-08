@@ -36,12 +36,24 @@ NVIDIA driver is required. CUDA builds target **Turing (RTX 20xx, Quadro RTX, T4
 
 ## Model weights
 
-Weights are not included. Point `--models-dir` (or `models_dir` in `config.json`) to a
+**Recommended: Juggernaut XL** (SDXL fine-tune, the default model of Fooocus). Download every
+`fooocusr-models-juggernaut-xl-part*.zip` from the
+[models-juggernaut-xl release](https://github.com/FrApp42/FooocusR/releases/tag/models-juggernaut-xl), unzip them
+all in the same folder (they make `models-xl/`) and start with `--models-dir models-xl`. SDXL is detected
+automatically and the Fooocus defaults are used: 1152×896, 30 steps, CFG 4, DPM++ 2M SDE Karras. It needs a GPU
+with 8 GB of memory (the text encoders run on the CPU, ~4 GB of RAM). Stable Diffusion 1.5 weights are also
+available ([models-sd15](https://github.com/FrApp42/FooocusR/releases/tag/models-sd15)): much lighter, but far
+less accurate (hands, anatomy, composition).
+
+`.github/scripts/convert_sdxl_checkpoint.py` converts any other single-file SDXL checkpoint the same way.
+
+Weights are not included in the program. Point `--models-dir` (or `models_dir` in `config.json`) to a
 folder with this layout, using the Hugging Face *diffusers* file format:
 
 ```
 models/
 ├── unet.safetensors          # unet/diffusion_pytorch_model(.fp16).safetensors
+│                             #   (or unet-00001.safetensors, unet-00002.safetensors, ... shards)
 ├── vae.safetensors           # vae/diffusion_pytorch_model(.fp16).safetensors
 ├── clip/
 │   ├── model.safetensors     # text_encoder/model(.fp16).safetensors
@@ -51,7 +63,8 @@ models/
     └── tokenizer.json
 ```
 
-Set `sd_version` in `config.json` to match the weights (`v1.5`, `v2.1`, `xl`, `xl_turbo`).
+`sd_version` is detected automatically (`auto`: SDXL when `clip2/` exists, else SD 1.5); set it in `config.json`
+or with `--sd-version` for SD 2.1 or SDXL Turbo.
 Tokenizers: `openai/clip-vit-large-patch14` (`clip/`) and
 `laion/CLIP-ViT-bigG-14-laion2B-39B-b160k` (`clip2/`). For SDXL, the
 `madebyollin/sdxl-vae-fp16-fix` VAE is recommended.
@@ -81,8 +94,9 @@ Command-line arguments override the values from `config.json` when they are give
 | Argument | Description | Default |
 |---|---|---|
 | `-m`, `--models-dir <DIR>` | Models directory (see [Model weights](#model-weights)) | config `models_dir` |
-| `-s`, `--steps <N>` | Default number of diffusion steps | config `default_steps` (20) |
-| `-c`, `--cfg <FLOAT>` | Default guidance scale (CFG) | config `default_cfg_scale` (7.5) |
+| `-s`, `--steps <N>` | Default number of diffusion steps | config `default_steps` (model default) |
+| `-c`, `--cfg <FLOAT>` | Default guidance scale (CFG) | config `default_cfg_scale` (model default) |
+| `--sd-version <V>` | `auto`, `v1.5`, `v2.1`, `xl`, `xl_turbo` | config `sd_version` (`auto`) |
 | `-d`, `--disable-ui` | Do not start the web UI | off |
 | `--api-addr <ADDR>` | API listen address (`0.0.0.0` to expose on the network) | `127.0.0.1` |
 | `--api-port <PORT>` | API listen port | `8080` |
@@ -157,14 +171,14 @@ All fields are optional; missing fields take their default.
 | `models_dir` | Models directory | `models` |
 | `output_dir` | Where generated images are saved (`YYYY-MM-DD/<timestamp>_<seed>.png`) | `outputs` |
 | `save_outputs` | Save generated images to `output_dir` | `true` |
-| `sd_version` | `v1.5`, `v2.1`, `xl`, `xl_turbo` | `v1.5` |
-| `scheduler` | `dpmpp_2m_karras`, `euler_a`, `ddim` | `dpmpp_2m_karras` |
+| `sd_version` | `auto`, `v1.5`, `v2.1`, `xl`, `xl_turbo` | `auto` |
+| `scheduler` | `auto`, `dpmpp_2m_sde_karras`, `dpmpp_2m_karras`, `euler_a`, `ddim` | `auto` |
 | `precision` | `f16`, `bf16`, `f32` | `f16` |
 | `gpu_ids` | Devices to use; `[]` = every detected GPU. One model copy is loaded per device and images/jobs are spread over them | `[]` |
-| `default_steps` | Default diffusion steps | `20` |
-| `default_cfg_scale` | Default guidance scale | `7.5` |
+| `default_steps` | Default diffusion steps; `0` = model default (SDXL 30, SD 1.5 25) | `0` |
+| `default_cfg_scale` | Default guidance scale; `0` = model default (SDXL 4, SD 1.5 7) | `0` |
 | `default_seed` | Fixed default seed (`null` = random) | `null` |
-| `default_width`, `default_height` | Default size; `0` = native size of the model (512, 768 or 1024) | `0` |
+| `default_width`, `default_height` | Default size; `0` = model default (SDXL 1152×896, SD 1.5 512×512) | `0` |
 | `api_addr`, `api_port` | API listen address and port | `127.0.0.1`, `8080` |
 | `ui_addr`, `ui_port` | Web UI listen address and port | `127.0.0.1`, `7860` |
 | `disable_ui` | Do not start the web UI | `false` |
@@ -214,7 +228,7 @@ or `X-API-Key: <key>`.
 | `seed` | int | Seed for reproducible results (random if omitted) |
 | `steps` | int | Diffusion steps |
 | `cfg` | float | Guidance scale |
-| `scheduler` (alias `sampler`) | string | `dpmpp_2m_karras`, `euler_a`, `ddim` |
+| `scheduler` (alias `sampler`) | string | `dpmpp_2m_sde_karras`, `dpmpp_2m_karras`, `euler_a`, `ddim` |
 
 The response contains the images as base64 PNG (`data[].b64_json`), with the final prompt
 (`revised_prompt`) and the seed used for each image.

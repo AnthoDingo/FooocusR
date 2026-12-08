@@ -37,6 +37,10 @@ struct Args {
     #[arg(short, long)]
     cfg: Option<f32>,
 
+    /// Model version: auto (default: SDXL when models/clip2 exists, else SD 1.5), v1.5, v2.1, xl, xl_turbo
+    #[arg(long)]
+    sd_version: Option<String>,
+
     /// Disable the web UI
     #[arg(short, long, default_value_t = false)]
     disable_ui: bool,
@@ -164,6 +168,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
     if let Some(cfg) = args.cfg {
         config.default_cfg_scale = cfg;
     }
+    if let Some(v) = &args.sd_version {
+        config.sd_version = v.clone();
+    }
+    // "auto" / 0 → réglages recommandés pour le modèle trouvé (ceux de Fooocus pour SDXL).
+    config.resolve_auto();
     config.disable_ui |= args.disable_ui;
     config.enable_swagger |= args.enable_swagger;
     if let Some(a) = args.api_addr {

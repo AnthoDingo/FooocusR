@@ -4,6 +4,7 @@ use candle_transformers::models::stable_diffusion::{
     clip,
     ddim::DDIMSchedulerConfig,
     schedulers::{PredictionType, Scheduler, SchedulerConfig, TimestepSpacing},
+    unet_2d::{BlockConfig, UNet2DConditionModelConfig},
     StableDiffusionConfig,
 };
 
@@ -22,6 +23,9 @@ pub enum SchedulerKind {
     Ddim,
     EulerA,
     DpmPp2MKarras,
+    /// DPM++ 2M SDE (stochastique, bruit à graine fixe) avec sigmas de Karras : le
+    /// sampler par défaut de Fooocus.
+    DpmPp2MSdeKarras,
 }
 
 impl SchedulerKind {
@@ -30,9 +34,25 @@ impl SchedulerKind {
             "ddim" => Ok(Self::Ddim),
             "euler_a" | "euler_ancestral" | "euler_ancestral_discrete" => Ok(Self::EulerA),
             "dpmpp_2m_karras" | "dpm++_2m_karras" | "dpmpp_2m" | "dpm++_2m" => Ok(Self::DpmPp2MKarras),
-            other => anyhow::bail!("Scheduler inconnu '{}' (attendu: dpmpp_2m_karras, euler_a ou ddim)", other),
+            "dpmpp_2m_sde_karras" | "dpm++_2m_sde_karras" | "dpmpp_2m_sde" | "dpm++_2m_sde" | "dpmpp_2m_sde_gpu" => {
+                Ok(Self::DpmPp2MSdeKarras)
+            }
+            other => anyhow::bail!(
+                "Scheduler inconnu '{}' (attendu: dpmpp_2m_sde_karras, dpmpp_2m_karras, euler_a ou ddim)",
+                other
+            ),
         }
     }
+}
+
+/// Réglages par défaut recommandés pour une version.
+#[derive(Debug, Clone, Copy)]
+pub struct Recommended {
+    pub steps: u32,
+    pub cfg: f32,
+    pub scheduler: &'static str,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,8 +121,36 @@ impl SdVersion {
                 Box::new(KSampler::spaced(Method::EulerAncestral, steps, timestep_spacing, prediction_type, seed))
             }
             SchedulerKind::DpmPp2MKarras => Box::new(KSampler::karras(Method::DpmPp2M, steps, prediction_type, seed)),
+            SchedulerKind::DpmPp2MSdeKarras => {
+                Box::new(KSampler::karras(Method::DpmPp2MSde, steps, prediction_type, seed))
+            }
         };
         Ok(s)
+    }
+
+    /// Configuration du UNet (identique à `StableDiffusionConfig` de candle, dont le
+    /// champ est privé).
+    pub fn unet_config(self) -> UNet2DConditionModelConfig {
+        let bc = |out_channels, use_cross_attn, attention_head_dim| BlockConfig { out_channels, use_cross_attn, attention_head_dim };
+        let (blocks, cross_attention_dim, use_linear_projection) = match self {
+            Self::V1_5 => (vec![bc(320, Some(1), 8), bc(640, Some(1), 8), bc(1280, Some(1), 8), bc(1280, None, 8)], 768, false),
+            Self::V2_1 => (vec![bc(320, Some(1), 5), bc(640, Some(1), 10), bc(1280, Some(1), 20), bc(1280, None, 20)], 1024, true),
+            Self::Xl | Self::XlTurbo => (vec![bc(320, None, 5), bc(640, Some(2), 10), bc(1280, Some(10), 20)], 2048, true),
+        };
+        UNet2DConditionModelConfig {
+            blocks,
+            center_input_sample: false,
+            cross_attention_dim,
+            downsample_padding: 1,
+            flip_sin_to_cos: true,
+            freq_shift: 0.,
+            layers_per_block: 2,
+            mid_block_scale_factor: 1.,
+            norm_eps: 1e-5,
+            norm_num_groups: 32,
+            sliced_attention_size: None,
+            use_linear_projection,
+        }
     }
 
     pub fn clip_config(self) -> clip::Config {
@@ -132,6 +180,17 @@ impl SdVersion {
         }
     }
 
+    /// Réglages recommandés (utilisés quand la configuration indique 0 / "auto").
+    /// SDXL : ceux de Fooocus (30 steps, CFG 4, DPM++ 2M SDE Karras, 1152×896).
+    pub fn recommended(self) -> Recommended {
+        match self {
+            Self::V1_5 => Recommended { steps: 25, cfg: 7.0, scheduler: "dpmpp_2m_karras", width: 512, height: 512 },
+            Self::V2_1 => Recommended { steps: 25, cfg: 7.0, scheduler: "dpmpp_2m_karras", width: 768, height: 768 },
+            Self::Xl => Recommended { steps: 30, cfg: 4.0, scheduler: "dpmpp_2m_sde_karras", width: 1152, height: 896 },
+            Self::XlTurbo => Recommended { steps: 4, cfg: 1.0, scheduler: "euler_a", width: 512, height: 512 },
+        }
+    }
+
     /// Résolution native (carrée) utilisée quand la configuration indique 0.
     pub fn default_resolution(self) -> usize {
         match self {
@@ -158,7 +217,7 @@ mod tests {
     #[test]
     fn builds_all_schedulers() {
         for v in [SdVersion::V1_5, SdVersion::V2_1, SdVersion::Xl, SdVersion::XlTurbo] {
-            for k in [SchedulerKind::Ddim, SchedulerKind::EulerA, SchedulerKind::DpmPp2MKarras] {
+            for k in [SchedulerKind::Ddim, SchedulerKind::EulerA, SchedulerKind::DpmPp2MKarras, SchedulerKind::DpmPp2MSdeKarras] {
                 let s = v.build_scheduler(k, 10, 0).unwrap();
                 assert_eq!(s.timesteps().len(), 10);
             }

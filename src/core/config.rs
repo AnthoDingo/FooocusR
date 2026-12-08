@@ -114,11 +114,11 @@ fn default_true() -> bool {
 }
 
 fn default_scheduler() -> String {
-    "dpmpp_2m_karras".to_string()
+    "auto".to_string()
 }
 
 fn default_sd_version() -> String {
-    "v1.5".to_string()
+    "auto".to_string()
 }
 
 impl Default for Config {
@@ -128,8 +128,8 @@ impl Default for Config {
             gpu_ids: Vec::new(), // vide = tous les GPU détectés ; sinon indices dans DeviceManager::list_devices
             models_dir: PathBuf::from("models"),
             output_dir: PathBuf::from("outputs"),
-            default_steps: 20,
-            default_cfg_scale: 7.5,
+            default_steps: 0,      // 0 = valeur recommandée pour le modèle
+            default_cfg_scale: 0.0, // 0 = valeur recommandée pour le modèle
             default_seed: None,
             clip_skip: 1,
             precision: "f16".to_string(),
@@ -154,6 +154,35 @@ impl Default for Config {
             job_ttl_secs: default_job_ttl_secs(),
             max_finished_jobs: default_max_finished_jobs(),
             save_outputs: true,
+        }
+    }
+}
+
+impl Config {
+    /// Remplace les valeurs « auto » par celles recommandées pour le modèle trouvé dans
+    /// `models_dir` (`sd_version` = "auto" : SDXL si `clip2/` existe, sinon SD 1.5 ;
+    /// steps, CFG, sampler et taille à 0 / "auto" : réglages par défaut de Fooocus pour
+    /// SDXL, valeurs usuelles pour SD 1.5 / 2.1).
+    pub fn resolve_auto(&mut self) {
+        use crate::models::sd::SdVersion;
+        if self.sd_version.trim().is_empty() || self.sd_version.eq_ignore_ascii_case("auto") {
+            let xl = self.models_dir.join("clip2").join("model.safetensors").is_file();
+            self.sd_version = if xl { "xl" } else { "v1.5" }.to_string();
+        }
+        let Ok(version) = SdVersion::parse(&self.sd_version) else { return };
+        let d = version.recommended();
+        if self.default_steps == 0 {
+            self.default_steps = d.steps;
+        }
+        if self.default_cfg_scale <= 0.0 {
+            self.default_cfg_scale = d.cfg;
+        }
+        if self.scheduler.trim().is_empty() || self.scheduler.eq_ignore_ascii_case("auto") {
+            self.scheduler = d.scheduler.to_string();
+        }
+        if self.default_width == 0 || self.default_height == 0 {
+            self.default_width = d.width;
+            self.default_height = d.height;
         }
     }
 }

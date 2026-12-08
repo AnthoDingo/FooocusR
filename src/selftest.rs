@@ -219,7 +219,14 @@ pub fn missing_weight_files(models_dir: &Path, sd_version: &str) -> Vec<PathBuf>
     expected_weight_files(sd_version)
         .into_iter()
         .map(|f| models_dir.join(f))
-        .filter(|p| !p.is_file())
+        // Le UNet peut aussi être découpé en unet-00001.safetensors, unet-00002…
+        .filter(|p| {
+            if p.file_name().is_some_and(|n| n == "unet.safetensors") {
+                crate::models::unet::unet_files(models_dir).is_empty()
+            } else {
+                !p.is_file()
+            }
+        })
         .collect()
 }
 

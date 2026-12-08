@@ -18,6 +18,10 @@ struct TextEncoder {
     pad_id: u32,
     /// Sortie de l'avant-dernière couche (sans layer norm finale) au lieu de la dernière.
     penultimate: bool,
+    eos_id: u32,
+    /// Projection du token EOS (`text_projection`, encodeur OpenCLIP de SDXL) : donne
+    /// l'embedding « poolé » attendu par le conditionnement additionnel du UNet SDXL.
+    projection: Option<Tensor>,
 }
 
 impl TextEncoder {
@@ -32,14 +36,26 @@ impl TextEncoder {
             .get(&pad_token)
             .with_context(|| format!("Token de padding '{}' absent du tokenizer {:?}", pad_token, tok_path))?;
 
+        let eos_id = *tokenizer
+            .get_vocab(true)
+            .get(EOS_TOKEN)
+            .with_context(|| format!("Token '{}' absent du tokenizer {:?}", EOS_TOKEN, tok_path))?;
+
         let weights = model_dir.join("model.safetensors");
         let model = build_clip_transformer(config, &weights, device, dtype)
             .with_context(|| format!("Chargement des poids CLIP {:?}", weights))?;
+        let vb = unsafe { candle_nn::VarBuilder::from_mmaped_safetensors(&[&weights], dtype, device)? };
+        let projection = if vb.contains_tensor("text_projection.weight") {
+            Some(vb.get_unchecked("text_projection.weight")?)
+        } else {
+            None
+        };
 
-        Ok(Self { tokenizer, model, max_len: config.max_position_embeddings, pad_id, penultimate })
+        Ok(Self { tokenizer, model, max_len: config.max_position_embeddings, pad_id, penultimate, eos_id, projection })
     }
 
-    fn encode(&self, prompt: &str, device: &Device) -> Result<Tensor> {
+    /// Renvoie (hidden states [1, 77, dim], embedding poolé [1, proj] si projection).
+    fn encode(&self, prompt: &str, device: &Device) -> Result<(Tensor, Option<Tensor>)> {
         let mut ids = self
             .tokenizer
             .encode(prompt, true)
@@ -49,15 +65,27 @@ impl TextEncoder {
         if ids.len() > self.max_len {
             log::warn!("Prompt tronqué à {} tokens ({} fournis)", self.max_len, ids.len());
             ids.truncate(self.max_len);
+            if let Some(last) = ids.last_mut() {
+                *last = self.eos_id;
+            }
         }
+        let eos_pos = ids.iter().position(|&t| t == self.eos_id).unwrap_or(ids.len() - 1);
         ids.resize(self.max_len, self.pad_id);
 
         let input = Tensor::new(ids.as_slice(), device)?.unsqueeze(0)?;
-        if self.penultimate {
-            let (_, hidden) = self.model.forward_until_encoder_layer(&input, usize::MAX, -2)?;
-            return Ok(hidden);
-        }
-        Ok(self.model.forward(&input)?)
+        let (last, hidden) = if self.penultimate {
+            let (last, hidden) = self.model.forward_until_encoder_layer(&input, usize::MAX, -2)?;
+            (last, hidden)
+        } else {
+            let out = self.model.forward(&input)?;
+            (out.clone(), out)
+        };
+        let pooled = match &self.projection {
+            // pooled = LN(final)[eos] @ text_projection^T
+            Some(p) => Some(last.narrow(1, eos_pos, 1)?.squeeze(1)?.matmul(&p.t()?)?),
+            None => None,
+        };
+        Ok((hidden, pooled))
     }
 }
 
@@ -101,20 +129,25 @@ impl CLIP {
     /// Transforme le prompt en embeddings [1, 77, hidden_dim].
     ///
     /// Pour SDXL, les hidden states de l'avant-dernière couche des deux encoders sont
-    /// concaténés (comme diffusers). Le conditionnement additionnel de SDXL (pooled text
-    /// embeds + time ids, `addition_embed_type = "text_time"`) n'est pas transmis : le
-    /// `UNet2DConditionModel` de candle-transformers 0.11 ne l'implémente toujours pas
-    /// (ni poids `add_embedding`, ni entrée correspondante dans `forward`).
+    /// concaténés (comme diffusers).
     pub fn encode(&self, prompt: &str) -> Result<Tensor> {
-        let outputs = self
-            .encoders
-            .iter()
-            .map(|e| e.encode(prompt, &self.device))
-            .collect::<Result<Vec<_>>>()?;
-        if outputs.len() == 1 {
-            return Ok(outputs.into_iter().next().unwrap());
+        Ok(self.encode_with_pooled(prompt)?.0)
+    }
+
+    /// Comme [`CLIP::encode`], avec l'embedding poolé du dernier encodeur qui en a un
+    /// (SDXL : OpenCLIP bigG, [1, 1280]).
+    pub fn encode_with_pooled(&self, prompt: &str) -> Result<(Tensor, Option<Tensor>)> {
+        let mut hidden = Vec::new();
+        let mut pooled = None;
+        for e in &self.encoders {
+            let (h, p) = e.encode(prompt, &self.device)?;
+            hidden.push(h);
+            if p.is_some() {
+                pooled = p;
+            }
         }
-        Ok(Tensor::cat(&outputs, D::Minus1)?)
+        let hidden = if hidden.len() == 1 { hidden.pop().unwrap() } else { Tensor::cat(&hidden, D::Minus1)? };
+        Ok((hidden, pooled))
     }
 }
 

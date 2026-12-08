@@ -13,7 +13,10 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
     // Le champ de clé API n'est affiché que si le serveur en exige une.
     let auth_required = !crate::security::effective_keys(&config).is_empty();
     let page: &'static str = Box::leak(
-        include_str!("../assets/web_ui.html").replace("__FOOOCUSR_AUTH__", if auth_required { "true" } else { "false" }).into_boxed_str(),
+        include_str!("../assets/web_ui.html")
+            .replace("__FOOOCUSR_AUTH__", if auth_required { "true" } else { "false" })
+            .replace("__FOOOCUSR_DEFAULTS__", &ui_defaults(&config))
+            .into_boxed_str(),
     );
     let app = Router::new()
         .route("/", get(move || async move { Html(page) }))
@@ -36,3 +39,17 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
 }
 
 
+
+/// Réglages par défaut transmis à la page (JSON ; `<` échappé pour rester dans le <script>).
+fn ui_defaults(config: &Config) -> String {
+    serde_json::json!({
+        "width": config.default_width,
+        "height": config.default_height,
+        "steps": config.default_steps,
+        "cfg": config.default_cfg_scale,
+        "scheduler": config.scheduler,
+        "model": config.sd_version,
+    })
+    .to_string()
+    .replace('<', "\\u003c")
+}

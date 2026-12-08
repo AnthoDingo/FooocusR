@@ -80,6 +80,8 @@ pub enum Method {
     EulerAncestral,
     /// DPM++ 2M (multistep d'ordre 2, déterministe).
     DpmPp2M,
+    /// DPM++ 2M SDE (eta = 1, correction « midpoint ») : défaut de Fooocus.
+    DpmPp2MSde,
 }
 
 /// Échantillonneur en espace sigma. Les appels doivent suivre l'ordre de `timesteps()`
@@ -93,6 +95,8 @@ pub struct KSampler {
     init_noise_sigma: f64,
     index: usize,
     old_denoised: Option<Tensor>,
+    /// Pas h de l'étape précédente (DPM++ 2M SDE).
+    h_last: Option<f64>,
     rng: rand::rngs::StdRng,
 }
 
@@ -143,6 +147,7 @@ impl KSampler {
             init_noise_sigma,
             index: 0,
             old_denoised: None,
+            h_last: None,
             // Flux distinct du bruit initial (qui utilise `seed` directement).
             rng: rand::rngs::StdRng::seed_from_u64(seed ^ 0x9E37_79B9_7F4A_7C15),
         }
@@ -222,6 +227,30 @@ impl Scheduler for KSampler {
                         _ => denoised.clone(),
                     };
                     ((sample * (sigma_next / sigma))? - (d * (-h).exp_m1())?)?
+                };
+                self.old_denoised = Some(denoised);
+                Ok(out)
+            }
+            Method::DpmPp2MSde => {
+                // k-diffusion `sample_dpmpp_2m_sde` (eta = 1, s_noise = 1, solver_type = "midpoint").
+                let out = if sigma_next == 0.0 {
+                    denoised.clone()
+                } else {
+                    let (t, s) = (-sigma.ln(), -sigma_next.ln());
+                    let h = s - t;
+                    let eta_h = h; // eta = 1
+                    let mut x = ((sample * (sigma_next / sigma * (-eta_h).exp()))?
+                        + (&denoised * -((-h - eta_h).exp_m1()))?)?;
+                    if let (Some(old), Some(h_last)) = (&self.old_denoised, self.h_last) {
+                        let r = h_last / h;
+                        let coef = -((-h - eta_h).exp_m1()) * 0.5 / r;
+                        x = (x + ((&denoised - old)? * coef)?)?;
+                    }
+                    let noise = seeded_noise_from(&mut self.rng, &x)?;
+                    let amp = sigma_next * (-((-2.0 * eta_h).exp_m1())).sqrt();
+                    x = (x + (noise * amp)?)?;
+                    self.h_last = Some(h);
+                    x
                 };
                 self.old_denoised = Some(denoised);
                 Ok(out)

@@ -45,9 +45,30 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// Encodeur(s) de texte. Pour SDXL sur GPU, ils tournent sur CPU en f32 (comme
+/// Fooocus, qui les décharge) : ~1,6 Go de VRAM économisés pour l'UNet, pour un coût
+/// d'environ une seconde par image. Une seule copie est partagée entre les GPU.
+fn shared_clip(dir: &std::path::Path, version: SdVersion, device: &Device, dtype: DType) -> anyhow::Result<std::sync::Arc<CLIP>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    if !(version.is_xl() && !device.is_cpu()) {
+        return Ok(Arc::new(CLIP::new(dir, version, device, dtype)?));
+    }
+    static CPU_CLIP: OnceLock<Mutex<Option<(std::path::PathBuf, Arc<CLIP>)>>> = OnceLock::new();
+    let mut slot = CPU_CLIP.get_or_init(Default::default).lock().unwrap();
+    if let Some((p, c)) = slot.as_ref() {
+        if p == dir {
+            return Ok(Arc::clone(c));
+        }
+    }
+    log::info!("Text encoders on CPU (saves GPU memory for SDXL)");
+    let clip = Arc::new(CLIP::new(dir, version, &Device::Cpu, DType::F32)?);
+    *slot = Some((dir.to_path_buf(), Arc::clone(&clip)));
+    Ok(clip)
+}
+
 pub struct DiffusionPipeline {
     pub unet: UNet,
-    pub clip: CLIP,
+    pub clip: std::sync::Arc<CLIP>,
     pub vae: VAE,
     pub version: SdVersion,
     pub device: Device,
@@ -69,7 +90,7 @@ impl DiffusionPipeline {
     pub fn from_config_on(config: &Config, index: usize) -> anyhow::Result<Self> {
         let dir = &config.models_dir;
         Self::new(
-            &dir.join("unet.safetensors"),
+            &crate::models::unet::unet_files(dir),
             &dir.join("clip"),
             &dir.join("vae.safetensors"),
             config,
@@ -78,7 +99,7 @@ impl DiffusionPipeline {
     }
 
     pub fn new(
-        unet_path: &std::path::Path,
+        unet_files: &[std::path::PathBuf],
         clip_dir: &std::path::Path,
         vae_path: &std::path::Path,
         config: &Config,
@@ -93,9 +114,9 @@ impl DiffusionPipeline {
         };
         let version = SdVersion::parse(&config.sd_version)?;
 
-        let clip = CLIP::new(clip_dir, version, &device, dtype)?;
+        let clip = shared_clip(clip_dir, version, &device, dtype)?;
         let vae = VAE::new(vae_path, version, &device, dtype)?;
-        let unet = UNet::new(unet_path, version, &device, dtype)?;
+        let unet = UNet::new(unet_files, version, &device, dtype)?;
 
         Ok(Self { unet, clip, vae, version, device, dtype, config: config.clone() })
     }
@@ -148,10 +169,28 @@ impl DiffusionPipeline {
 
         let mut scheduler = self.version.build_scheduler(scheduler_kind, steps, seed)?;
 
-        // Embeddings [uncond ; cond] pour le Classifier-Free Guidance en un seul passage.
-        let uncond = self.clip.encode(&params.negative_prompt)?;
-        let cond = self.clip.encode(&params.prompt)?;
-        let context = Tensor::cat(&[uncond, cond], 0)?.to_dtype(self.dtype)?;
+        // Embeddings [uncond ; cond] pour le Classifier-Free Guidance en un seul passage
+        // (l'encodeur de texte peut tourner sur CPU : résultat ramené sur l'appareil).
+        let (uncond, uncond_pooled) = self.clip.encode_with_pooled(&params.negative_prompt)?;
+        let (cond, cond_pooled) = self.clip.encode_with_pooled(&params.prompt)?;
+        let context = Tensor::cat(&[uncond, cond], 0)?.to_device(&self.device)?.to_dtype(self.dtype)?;
+        // SDXL : embedding poolé + « time ids » (taille d'origine, recadrage, taille cible).
+        // Comme Fooocus (« ADM guidance »), la taille d'origine annoncée est ×1.5 pour le
+        // prompt et ×0.8 pour le négatif pendant les premiers 30 % des étapes, ce qui pousse
+        // vers une image nette et détaillée ; ensuite, les vraies tailles.
+        let added = match (uncond_pooled, cond_pooled) {
+            (Some(u), Some(c)) if self.version.is_xl() => {
+                let pooled = Tensor::cat(&[u, c], 0)?.to_device(&self.device)?.to_dtype(self.dtype)?;
+                let ids = |pos: f64, neg: f64| -> candle_core::Result<Tensor> {
+                    let (hf, wf) = (h as f32, w as f32);
+                    let row = |k: f64| [hf * k as f32, wf * k as f32, 0.0, 0.0, hf, wf];
+                    Tensor::new(&[row(neg), row(pos)], &self.device)?.to_dtype(self.dtype)
+                };
+                Some((pooled, ids(1.5, 0.8)?, ids(1.0, 1.0)?))
+            }
+            _ => None,
+        };
+        let adm_end = (steps as f64 * 0.3).ceil() as usize;
 
         let latent_shape = (1, LATENT_CHANNELS, h / 8, w / 8);
         let mut latents = (seeded_noise(seed, latent_shape, &self.device)?
@@ -166,7 +205,8 @@ impl DiffusionPipeline {
             log::debug!("step {}/{} (t={})", i + 1, timesteps.len(), t);
             let input = Tensor::cat(&[&latents, &latents], 0)?;
             let input = scheduler.scale_model_input(input, t)?;
-            let noise = self.unet.forward(&input, t as f64, &context)?;
+            let extra = added.as_ref().map(|(p, adm, plain)| (p, if i < adm_end { adm } else { plain }));
+            let noise = self.unet.forward(&input, t as f64, &context, extra)?;
 
             // uncond + cfg * (cond - uncond)
             let chunks = noise.chunk(2, 0)?;
