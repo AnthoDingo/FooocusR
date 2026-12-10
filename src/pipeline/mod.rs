@@ -106,6 +106,10 @@ impl DiffusionPipeline {
         index: usize,
     ) -> anyhow::Result<Self> {
         let device = DeviceManager::get_device(index)?;
+        // Valeurs « auto » non résolues (appel direct, tests) : on les résout ici.
+        let mut config = config.clone();
+        config.resolve_auto();
+        let config = &config;
 
         let dtype = match config.precision.as_str() {
             "f16" => DType::F16,
@@ -146,6 +150,20 @@ impl DiffusionPipeline {
         &self,
         params: &GenerationParams,
         progress: &dyn Fn(usize, usize) -> bool,
+    ) -> anyhow::Result<(Tensor, u64)> {
+        self.generate_with_helper(params, progress, None)
+    }
+
+    /// Comme `generate_with_progress` ; avec `helper` (un pipeline libre sur un autre GPU),
+    /// la passe « négative » du CFG tourne sur ce second GPU en parallèle de la passe
+    /// « positive » : les deux GPU travaillent sur la même image et chacun ne garde que la
+    /// moitié des activations. Sans `helper`, SDXL fait les deux passes l'une après l'autre
+    /// (batch 1) pour tenir dans 8 Go ; SD 1.x/2.x les fait en un seul batch de 2.
+    pub fn generate_with_helper(
+        &self,
+        params: &GenerationParams,
+        progress: &dyn Fn(usize, usize) -> bool,
+        helper: Option<&DiffusionPipeline>,
     ) -> anyhow::Result<(Tensor, u64)> {
         let steps = params.steps.unwrap_or(self.config.default_steps).max(1) as usize;
         let cfg_scale = params.cfg.unwrap_or(self.config.default_cfg_scale) as f64;
@@ -197,21 +215,69 @@ impl DiffusionPipeline {
             * scheduler.init_noise_sigma())?
         .to_dtype(self.dtype)?;
 
+        // Moitiés [uncond] / [cond] : (contexte, pooled, ids ADM, ids normaux) sur leur appareil.
+        let batched = helper.is_none() && !self.version.is_xl();
+        let half = |k: usize, dev: &Device| -> candle_core::Result<[Option<Tensor>; 4]> {
+            let pick = |x: &Tensor| x.narrow(0, k, 1)?.to_device(dev);
+            Ok([
+                Some(pick(&context)?),
+                added.as_ref().map(|a| pick(&a.0)).transpose()?,
+                added.as_ref().map(|a| pick(&a.1)).transpose()?,
+                added.as_ref().map(|a| pick(&a.2)).transpose()?,
+            ])
+        };
+        let (h_unet, h_dev) = match helper {
+            Some(hp) => (&hp.unet, hp.device.clone()),
+            None => (&self.unet, self.device.clone()),
+        };
+        let (part_u, part_c) = if batched {
+            (None, None)
+        } else {
+            (Some(half(0, &h_dev)?), Some(half(1, &self.device)?))
+        };
+        if let Some(hp) = helper {
+            log::info!("CFG split over two devices: {:?} + {:?}", self.device, hp.device);
+        }
+        let run = |unet: &UNet, dev: &Device, x: &Tensor, part: &[Option<Tensor>; 4], t: f64, adm: bool| -> candle_core::Result<Tensor> {
+            let ex = match (&part[1], if adm { &part[2] } else { &part[3] }) {
+                (Some(p), Some(ids)) => Some((p, ids)),
+                _ => None,
+            };
+            unet.forward(&x.to_device(dev)?, t, part[0].as_ref().unwrap(), ex)
+        };
+
         let timesteps = scheduler.timesteps().to_vec();
         for (i, &t) in timesteps.iter().enumerate() {
             if !progress(i, timesteps.len()) {
                 return Err(Cancelled.into());
             }
             log::debug!("step {}/{} (t={})", i + 1, timesteps.len(), t);
-            let input = Tensor::cat(&[&latents, &latents], 0)?;
-            let input = scheduler.scale_model_input(input, t)?;
-            let extra = added.as_ref().map(|(p, adm, plain)| (p, if i < adm_end { adm } else { plain }));
-            let noise = self.unet.forward(&input, t as f64, &context, extra)?;
+            let adm = i < adm_end;
+            let (uncond_noise, cond_noise) = if batched {
+                let input = Tensor::cat(&[&latents, &latents], 0)?;
+                let input = scheduler.scale_model_input(input, t)?;
+                let extra = added.as_ref().map(|(p, a, plain)| (p, if adm { a } else { plain }));
+                let noise = self.unet.forward(&input, t as f64, &context, extra)?;
+                let chunks = noise.chunk(2, 0)?;
+                (chunks[0].clone(), chunks[1].clone())
+            } else {
+                let input = scheduler.scale_model_input(latents.clone(), t)?;
+                let (pu, pc) = (part_u.as_ref().unwrap(), part_c.as_ref().unwrap());
+                if helper.is_some() {
+                    let (u, c) = std::thread::scope(|s| {
+                        let hu = s.spawn(|| run(h_unet, &h_dev, &input, pu, t as f64, adm));
+                        let c = run(&self.unet, &self.device, &input, pc, t as f64, adm);
+                        (hu.join().unwrap_or_else(|_| Err(candle_core::Error::Msg("helper GPU panicked".into()))), c)
+                    });
+                    (u?.to_device(&self.device)?, c?)
+                } else {
+                    let u = run(&self.unet, &self.device, &input, pu, t as f64, adm)?;
+                    (u, run(&self.unet, &self.device, &input, pc, t as f64, adm)?)
+                }
+            };
 
             // uncond + cfg * (cond - uncond)
-            let chunks = noise.chunk(2, 0)?;
-            let (uncond_noise, cond_noise) = (&chunks[0], &chunks[1]);
-            let noise_pred = (uncond_noise + ((cond_noise - uncond_noise)? * cfg_scale)?)?;
+            let noise_pred = (&uncond_noise + ((&cond_noise - &uncond_noise)? * cfg_scale)?)?;
 
             latents = scheduler.step(&noise_pred, t, &latents)?;
         }
@@ -276,6 +342,43 @@ mod tests {
         assert_eq!(seed, 1234);
         assert_eq!(img.dims(), &[1, 3, 256, 256]);
         std::fs::write(dir.join("e2e.png"), crate::utils::tensor_to_png(&img)?)?;
+        Ok(())
+    }
+
+    /// La passe négative sur un second pipeline donne la même image qu'un batch de 2,
+    /// et le décodage VAE par tuiles est proche du décodage d'un bloc.
+    #[test]
+    #[ignore]
+    fn helper_split_and_tiled_vae_match() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS")?);
+        let config = Config { models_dir: dir.clone(), precision: "f32".into(), ..Config::default() };
+        let a = DiffusionPipeline::from_config(&config)?;
+        let b = DiffusionPipeline::from_config(&config)?;
+        let params = GenerationParams {
+            prompt: "a red apple on a wooden table, photo".into(),
+            negative_prompt: "blurry".into(),
+            steps: Some(4),
+            cfg: Some(7.5),
+            width: Some(256),
+            height: Some(256),
+            seed: Some(7),
+            scheduler: Some("ddim".into()),
+        };
+        let diff = |x: &Tensor, y: &Tensor| -> anyhow::Result<f32> {
+            let d = (x.to_dtype(DType::F32)? - y.to_dtype(DType::F32)?)?.abs()?;
+            Ok(d.mean_all()?.to_scalar::<f32>()?)
+        };
+        let (one, _) = a.generate(&params)?;
+        let (split, _) = a.generate_with_helper(&params, &|_, _| true, Some(&b))?;
+        let d = diff(&one, &split)?;
+        assert!(d < 1.0, "split CFG differs: mean |Δ| = {d}");
+
+        // 512x512 -> latents 64x64 ; tuiles de 32 avec chevauchement 8.
+        let z = (seeded_noise(3, (1, LATENT_CHANNELS, 64, 64), &Device::Cpu)? * 0.5)?;
+        let full = a.vae.model().decode(&z)?;
+        let tiled = crate::models::vae::decode_tiled(a.vae.model(), &z, 32, 8)?;
+        let d = diff(&full, &tiled)?;
+        assert!(d < 0.08, "tiled VAE differs: mean |Δ| = {d}");
         Ok(())
     }
 

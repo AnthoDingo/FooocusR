@@ -66,6 +66,12 @@ impl PipelinePool {
         &self.pipelines[0]
     }
 
+    /// Un pipeline libre tout de suite, sans attendre.
+    fn try_checkout(&self) -> Option<PoolGuard<'_>> {
+        let i = self.free.lock().unwrap().pop()?;
+        Some(PoolGuard { pool: self, index: i })
+    }
+
     /// Attend un pipeline libre ; `None` si `cancelled()` devient vrai entre-temps.
     fn checkout(&self, cancelled: &dyn Fn() -> bool) -> Option<PoolGuard<'_>> {
         let mut free = self.free.lock().unwrap();
@@ -104,7 +110,14 @@ impl Drop for PoolGuard<'_> {
 pub struct PipelineGenerator(pub Arc<PipelinePool>);
 
 impl PipelineGenerator {
-    fn one_image(&self, p: &DiffusionPipeline, job: &GenerationJob, i: usize, cb: &dyn Fn(usize, usize) -> bool) -> anyhow::Result<ImageData> {
+    fn one_image(
+        &self,
+        p: &DiffusionPipeline,
+        helper: Option<&DiffusionPipeline>,
+        job: &GenerationJob,
+        i: usize,
+        cb: &dyn Fn(usize, usize) -> bool,
+    ) -> anyhow::Result<ImageData> {
         let params = GenerationParams {
             prompt: job.prompt.clone(),
             negative_prompt: job.negative_prompt.clone(),
@@ -115,7 +128,7 @@ impl PipelineGenerator {
             seed: Some(job.base_seed.wrapping_add(i as u64)),
             scheduler: job.scheduler.clone(),
         };
-        let (image, seed) = p.generate_with_progress(&params, cb)?;
+        let (image, seed) = p.generate_with_helper(&params, cb, helper)?;
         let conf = &p.config;
         let meta = crate::storage::ImageMetadata {
             prompt: job.prompt.clone(),
@@ -180,13 +193,15 @@ impl Generator for PipelineGenerator {
                     // Relit l'état d'annulation du job sans changer l'avancement.
                     let is_cancelled = || !report(None, 0, 0);
                     let Some(guard) = self.0.checkout(&is_cancelled) else { return };
+                    // Moins d'images que de GPU : un GPU libre aide (passe négative du CFG).
+                    let helper = if n < self.0.len() { self.0.try_checkout() } else { None };
                     loop {
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         if i >= n || cancelled.load(Ordering::SeqCst) {
                             break;
                         }
                         let cb = |step: usize, total: usize| report(Some(i), step, total);
-                        let r = self.one_image(guard.pipeline(), job, i, &cb);
+                        let r = self.one_image(guard.pipeline(), helper.as_ref().map(|h| h.pipeline()), job, i, &cb);
                         if r.is_err() {
                             cancelled.store(true, Ordering::SeqCst);
                         }
