@@ -124,6 +124,8 @@ jobs:
       with:
         name: ${{ matrix.artifact }}
         path: dist/${{ matrix.artifact }}.zip
+        # Le zip est republié dans la pre-release : inutile de le garder (quota de stockage).
+        retention-days: 1
 
   prerelease:
     # Publie une pre-release à chaque push sur main (pas sur les pull requests)
