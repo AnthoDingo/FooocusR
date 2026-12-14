@@ -255,3 +255,9 @@ FOOOCUSR_TEST_WEIGHTS_XL=/path/to/sdxl cargo test --release -- --ignored
 - Prompt expansion uses a built-in word list, not Fooocus' GPT-2 model.
 - No inpainting, outpainting, upscaling, image prompts, ControlNet or LoRA yet.
 - On CPU, a 512×512 image takes several minutes and SDXL at 1024×1024 needs more than 15 GB of RAM.
+
+### SDXL sur deux GPU de 8 Go
+
+Avec SDXL et au moins deux GPU, le UNet est réparti par défaut sur une paire de cartes
+(environ 2,8 Go de poids sur l'une et 2,4 Go sur l'autre en f16, au lieu de 5,1 Go sur chacune), et le VAE va sur la seconde.
+Réglage `"unet_split"` dans `config.json` : `"auto"` (défaut), `"on"` ou `"off"`.

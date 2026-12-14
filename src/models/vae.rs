@@ -48,7 +48,7 @@ impl VAE {
 
     /// Latents [B, 4, h, w] -> image [B, 3, 8h, 8w] en u8 (0..255).
     pub fn decode(&self, z: &Tensor) -> Result<Tensor> {
-        let z = (z.to_dtype(DType::F32)? / self.scale)?;
+        let z = (z.to_device(&self.device)?.to_dtype(DType::F32)? / self.scale)?;
         let mut img = decode_fit(&self.model, &z.to_dtype(self.dtype)?)?;
         if self.dtype != DType::F32 && has_nan(&img)? {
             log::warn!(

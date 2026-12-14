@@ -149,8 +149,9 @@ jobs:
     - name: Compute tag
       id: tag
       run: |
+        # major.minor de Cargo.toml, patch = numéro du run (0.1.0 -> v0.1.23)
         version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
-        echo "tag=v${version}-pre.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+        echo "tag=v$(echo "$version" | cut -d. -f1,2).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
     - name: Publish pre-release
       uses: softprops/action-gh-release@v2

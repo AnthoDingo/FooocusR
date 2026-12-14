@@ -22,6 +22,10 @@ pub struct Config {
     pub default_seed: Option<u64>,
     pub clip_skip: u32,
     pub precision: String, // "f16", "bf16", "f32"
+    /// SDXL : répartir le UNet sur deux GPU (cartes de 8 Go). "auto" (défaut) : oui pour
+    /// SDXL dès que 2 GPU ou plus sont utilisés ; "on" / "off" pour forcer.
+    #[serde(default = "default_unet_split")]
+    pub unet_split: String,
     /// Version Stable Diffusion des poids : "v1.5", "v2.1", "xl" (SDXL 1.0) ou "xl_turbo"
     #[serde(default = "default_sd_version")]
     pub sd_version: String,
@@ -133,6 +137,7 @@ impl Default for Config {
             default_seed: None,
             clip_skip: 1,
             precision: "f16".to_string(),
+            unet_split: default_unet_split(),
             sd_version: default_sd_version(),
             scheduler: default_scheduler(),
             default_width: 0,
@@ -156,6 +161,10 @@ impl Default for Config {
             save_outputs: true,
         }
     }
+}
+
+fn default_unet_split() -> String {
+    "auto".to_string()
 }
 
 impl Config {

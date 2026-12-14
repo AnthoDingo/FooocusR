@@ -88,13 +88,21 @@ impl DiffusionPipeline {
 
     /// Comme `from_config`, sur l'appareil `index` de `DeviceManager::list_devices`.
     pub fn from_config_on(config: &Config, index: usize) -> anyhow::Result<Self> {
+        Self::from_config_split(config, index, None)
+    }
+
+    /// Comme `from_config_on` ; avec `second`, le UNet est réparti sur deux GPU
+    /// (≈ 2,8 + 2,4 Go en f16 pour SDXL au lieu de 5,1 Go sur une seule carte) et le
+    /// VAE est placé sur le second.
+    pub fn from_config_split(config: &Config, index: usize, second: Option<usize>) -> anyhow::Result<Self> {
         let dir = &config.models_dir;
-        Self::new(
+        Self::new_split(
             &crate::models::unet::unet_files(dir),
             &dir.join("clip"),
             &dir.join("vae.safetensors"),
             config,
             index,
+            second,
         )
     }
 
@@ -105,7 +113,19 @@ impl DiffusionPipeline {
         config: &Config,
         index: usize,
     ) -> anyhow::Result<Self> {
+        Self::new_split(unet_files, clip_dir, vae_path, config, index, None)
+    }
+
+    pub fn new_split(
+        unet_files: &[std::path::PathBuf],
+        clip_dir: &std::path::Path,
+        vae_path: &std::path::Path,
+        config: &Config,
+        index: usize,
+        second: Option<usize>,
+    ) -> anyhow::Result<Self> {
         let device = DeviceManager::get_device(index)?;
+        let device2 = second.map(DeviceManager::get_device).transpose()?;
         // Valeurs « auto » non résolues (appel direct, tests) : on les résout ici.
         let mut config = config.clone();
         config.resolve_auto();
@@ -119,8 +139,8 @@ impl DiffusionPipeline {
         let version = SdVersion::parse(&config.sd_version)?;
 
         let clip = shared_clip(clip_dir, version, &device, dtype)?;
-        let vae = VAE::new(vae_path, version, &device, dtype)?;
-        let unet = UNet::new(unet_files, version, &device, dtype)?;
+        let vae = VAE::new(vae_path, version, device2.as_ref().unwrap_or(&device), dtype)?;
+        let unet = UNet::new(unet_files, version, &device, device2.as_ref(), dtype)?;
 
         Ok(Self { unet, clip, vae, version, device, dtype, config: config.clone() })
     }

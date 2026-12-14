@@ -7,7 +7,7 @@ Il ne démarre ni l'API ni l'interface web.
 ## 1. Télécharger le bon zip
 
 Sur la page GitHub du projet, onglet **Releases**, prenez la dernière **pre-release**
-(`vX.Y.Z-pre.N`) et téléchargez l'archive adaptée :
+(`vX.Y.N`, N = numéro du build) et téléchargez l'archive adaptée :
 
 | Fichier | Pour qui |
 |---|---|

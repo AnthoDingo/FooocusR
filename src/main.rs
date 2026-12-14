@@ -239,15 +239,34 @@ async fn run(args: Args) -> anyhow::Result<()> {
             detected, ids
         );
     }
+    // SDXL sur des GPU de 8 Go : un pipeline par paire de GPU, UNet réparti sur les deux.
+    let gpus_used = ids.iter().filter(|&&i| i < detected).count();
+    let split = match config.unet_split.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" => gpus_used >= 2,
+        "off" | "false" | "no" => false,
+        _ => {
+            let mut c = config.clone();
+            c.resolve_auto();
+            gpus_used >= 2 && models::sd::SdVersion::parse(&c.sd_version).map(|v| v.is_xl()).unwrap_or(false)
+        }
+    };
+    let groups: Vec<(usize, Option<usize>)> = if split {
+        ids.chunks(2).map(|c| (c[0], c.get(1).copied())).collect()
+    } else {
+        ids.iter().map(|&i| (i, None)).collect()
+    };
+    if split {
+        log::info!("SDXL UNet split across GPU pairs: {:?}", groups);
+    }
     let loaded: Vec<anyhow::Result<DiffusionPipeline>> = std::thread::scope(|s| {
-        let handles: Vec<_> = ids.iter().map(|&i| {
+        let handles: Vec<_> = groups.iter().map(|&(i, j)| {
             let config = &config;
-            s.spawn(move || DiffusionPipeline::from_config_on(config, i))
+            s.spawn(move || DiffusionPipeline::from_config_split(config, i, j))
         }).collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("model loading panicked")))).collect()
     });
     let mut pipelines = Vec::new();
-    for (i, r) in ids.iter().zip(loaded) {
+    for ((i, _), r) in groups.iter().zip(loaded) {
         match r {
             Ok(p) => pipelines.push(Arc::new(p)),
             Err(e) => {

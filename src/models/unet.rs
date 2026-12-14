@@ -31,13 +31,21 @@ pub struct UNet {
 }
 
 impl UNet {
-    pub fn new(files: &[PathBuf], version: SdVersion, device: &Device, dtype: DType) -> Result<Self> {
+    /// `second` : un autre GPU qui porte une partie des poids (SDXL sur des cartes de 8 Go).
+    pub fn new(files: &[PathBuf], version: SdVersion, device: &Device, second: Option<&Device>, dtype: DType) -> Result<Self> {
         log::info!("Initializing UNet from {:?}...", files);
         if files.is_empty() {
             candle_core::bail!("no UNet weights (unet.safetensors or unet-*.safetensors)");
         }
         let vb = unsafe { candle_nn::VarBuilder::from_mmaped_safetensors(files, dtype, device)? };
-        let model = UNet2DConditionModel::new(vb, 4, 4, false, version.unet_config())?;
+        let vb2 = match second {
+            Some(d) => {
+                log::info!("UNet split over {:?} + {:?}", device, d);
+                Some(unsafe { candle_nn::VarBuilder::from_mmaped_safetensors(files, dtype, d)? })
+            }
+            None => None,
+        };
+        let model = UNet2DConditionModel::new(vb, vb2, 4, 4, false, version.unet_config())?;
         Ok(Self { model })
     }
 

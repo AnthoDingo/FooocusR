@@ -5,7 +5,7 @@
 //! diffusers. Sans lui, un UNet SDXL ignore une partie de son conditionnement
 //! (qualité nettement dégradée). Le reste du code est inchangé (licence MIT/Apache-2.0
 //! de candle).
-use candle_core::{Result, Tensor};
+use candle_core::{Device, Result, Tensor};
 use candle_nn as nn;
 use candle_nn::Module;
 use candle_transformers::models::stable_diffusion::embeddings::{TimestepEmbedding, Timesteps};
@@ -42,11 +42,15 @@ pub struct UNet2DConditionModel {
     add_time_proj: Option<Timesteps>,
     add_embedding: Option<TimestepEmbedding>,
     config: UNet2DConditionModelConfig,
+    /// Répartition sur deux GPU : `up_blocks[0]` (≈ 45 % des poids SDXL) vit sur cet
+    /// appareil, le reste sur celui de `vs` ; les activations font l'aller-retour.
+    split: Option<(Device, Device)>,
 }
 
 impl UNet2DConditionModel {
     pub fn new(
         vs: nn::VarBuilder,
+        vs_second: Option<nn::VarBuilder>,
         in_channels: usize,
         out_channels: usize,
         use_flash_attn: bool,
@@ -151,6 +155,7 @@ impl UNet2DConditionModel {
         )?;
 
         let vs_ub = vs.pp("up_blocks");
+        let vs_ub2 = vs_second.as_ref().map(|v| v.pp("up_blocks"));
         let up_blocks = (0..n_blocks)
             .map(|i| {
                 let BlockConfig {
@@ -194,8 +199,12 @@ impl UNet2DConditionModel {
                         use_linear_projection: config.use_linear_projection,
                         transformer_layers_per_block,
                     };
+                    let vb = match (&vs_ub2, i) {
+                        (Some(v), 0) => v.pp(i.to_string()),
+                        _ => vs_ub.pp(i.to_string()),
+                    };
                     let block = CrossAttnUpBlock2D::new(
-                        vs_ub.pp(i.to_string()),
+                        vb,
                         in_channels,
                         prev_out_channels,
                         out_channels,
@@ -205,8 +214,12 @@ impl UNet2DConditionModel {
                     )?;
                     Ok(UNetUpBlock::CrossAttn(block))
                 } else {
+                    let vb = match (&vs_ub2, i) {
+                        (Some(v), 0) => v.pp(i.to_string()),
+                        _ => vs_ub.pp(i.to_string()),
+                    };
                     let block = UpBlock2D::new(
-                        vs_ub.pp(i.to_string()),
+                        vb,
                         in_channels,
                         prev_out_channels,
                         out_channels,
@@ -247,6 +260,7 @@ impl UNet2DConditionModel {
             add_time_proj,
             add_embedding,
             config,
+            split: vs_second.map(|v| (vs.device().clone(), v.device().clone())),
         })
     }
 
@@ -315,16 +329,34 @@ impl UNet2DConditionModel {
                 let (_, _, h, w) = down_block_res_xs.last().unwrap().dims4()?;
                 upsample_size = Some((h, w))
             }
+            // Bloc 0 sur le second GPU : on y transfère ses entrées (quelques Mo).
+            let remote = match (&self.split, i) {
+                (Some((_, d2)), 0) => Some(d2),
+                _ => None,
+            };
+            let (emb_r, ehs_r, res_r);
+            let (emb_i, ehs_i, res_i) = if let Some(d2) = remote {
+                xs = xs.to_device(d2)?;
+                emb_r = emb.to_device(d2)?;
+                ehs_r = encoder_hidden_states.to_device(d2)?;
+                res_r = res_xs.iter().map(|t| t.to_device(d2)).collect::<Result<Vec<_>>>()?;
+                (&emb_r, &ehs_r, &res_r)
+            } else {
+                (&emb, encoder_hidden_states, &res_xs)
+            };
             xs = match up_block {
-                UNetUpBlock::Basic(b) => b.forward(&xs, &res_xs, Some(&emb), upsample_size)?,
+                UNetUpBlock::Basic(b) => b.forward(&xs, res_i, Some(emb_i), upsample_size)?,
                 UNetUpBlock::CrossAttn(b) => b.forward(
                     &xs,
-                    &res_xs,
-                    Some(&emb),
+                    res_i,
+                    Some(emb_i),
                     upsample_size,
-                    Some(encoder_hidden_states),
+                    Some(ehs_i),
                 )?,
             };
+            if let (Some((d1, _)), Some(_)) = (&self.split, remote) {
+                xs = xs.to_device(d1)?;
+            }
         }
         // 6. post-process
         let xs = self.conv_norm_out.forward(&xs)?;
