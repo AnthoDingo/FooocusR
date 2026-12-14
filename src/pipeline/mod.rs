@@ -465,10 +465,10 @@ mod tests {
         };
         let pipeline = DiffusionPipeline::from_config(&config)?;
         let params = GenerationParams {
-            prompt: "a red apple on a wooden table, photo".into(),
+            prompt: std::env::var("FOOOCUSR_TEST_PROMPT").unwrap_or_else(|_| "a red apple on a wooden table, photo".into()),
             negative_prompt: String::new(),
             steps: Some(std::env::var("FOOOCUSR_TEST_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(20)),
-            cfg: Some(7.0),
+            cfg: Some(std::env::var("FOOOCUSR_TEST_CFG").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0)),
             width: None,
             height: None,
             seed: Some(1),
@@ -513,6 +513,20 @@ mod tests {
             println!("UNet ({dt:?}, split: {}) rel err {e:.5}", second.is_some());
             assert!(e < 1e-2);
         }
+        Ok(())
+    }
+
+    /// VAE SDXL comparé à diffusers : `FOOOCUSR_REF_VAE=<refvae.safetensors>` (z, img).
+    #[test]
+    #[ignore]
+    fn sdxl_vae_matches_diffusers() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS_XL")?);
+        let r = candle_core::safetensors::load(std::env::var("FOOOCUSR_REF_VAE")?, &Device::Cpu)?;
+        let vae = VAE::new(&dir.join("vae.safetensors"), SdVersion::Xl, &Device::Cpu, DType::F32)?;
+        let img = vae.model().decode(&r["z"])?;
+        let d = (&img - &r["img"])?.abs()?.mean_all()?.to_scalar::<f32>()?;
+        println!("VAE mean |diff| {d:.5}");
+        assert!(d < 1e-3);
         Ok(())
     }
 }
