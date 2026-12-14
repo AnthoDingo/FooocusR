@@ -134,7 +134,11 @@ impl DiffusionPipeline {
         let dtype = match config.precision.as_str() {
             "f16" => DType::F16,
             "bf16" => DType::BF16,
-            _ => DType::F32,
+            "f32" => DType::F32,
+            other => {
+                log::warn!("precision '{}' inconnue (attendu : f16, bf16 ou f32) : f32 utilisé", other);
+                DType::F32
+            }
         };
         let version = SdVersion::parse(&config.sd_version)?;
 
@@ -199,6 +203,13 @@ impl DiffusionPipeline {
             h
         );
 
+        if self.version == SdVersion::Xl && w * h < 768 * 768 {
+            log::warn!(
+                "SDXL en {}x{} : ce modèle est entraîné vers 1024x1024 (≈1 Mpx) ; en dessous de ~768 px \
+                 les images sont déformées (sujets dupliqués, couleurs saturées). Utilisez 1024x1024 ou 1152x896.",
+                w, h
+            );
+        }
         let started = std::time::Instant::now();
         log::info!(
             "Starting pipeline: {}x{}, steps: {}, cfg: {}, seed: {}, scheduler: {:?}",
