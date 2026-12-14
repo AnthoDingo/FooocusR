@@ -1,4 +1,5 @@
 pub mod clip;
+pub mod clip_model;
 pub mod samplers;
 pub mod sd;
 pub mod unet;

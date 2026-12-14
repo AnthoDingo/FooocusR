@@ -1,7 +1,6 @@
 //! Paramètres des versions Stable Diffusion supportées.
 use crate::models::samplers::{KSampler, Method};
 use candle_transformers::models::stable_diffusion::{
-    clip,
     ddim::DDIMSchedulerConfig,
     schedulers::{PredictionType, Scheduler, SchedulerConfig, TimestepSpacing},
     unet_2d::{BlockConfig, UNet2DConditionModelConfig},
@@ -153,13 +152,18 @@ impl SdVersion {
         }
     }
 
-    pub fn clip_config(self) -> clip::Config {
-        self.sd_config().clip
+    pub fn clip_config(self) -> crate::models::clip_model::Config {
+        use crate::models::clip_model::Config;
+        match self {
+            Self::V1_5 => Config::v1_5(),
+            Self::V2_1 => Config::v2_1(),
+            Self::Xl | Self::XlTurbo => Config::sdxl(),
+        }
     }
 
     /// Configuration du second text encoder (OpenCLIP bigG) pour SDXL.
-    pub fn clip2_config(self) -> Option<clip::Config> {
-        self.sd_config().clip2
+    pub fn clip2_config(self) -> Option<crate::models::clip_model::Config> {
+        self.is_xl().then(crate::models::clip_model::Config::sdxl2)
     }
 
     /// Dimension du contexte passé au UNet (concaténation des deux encoders pour XL).

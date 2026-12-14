@@ -467,16 +467,52 @@ mod tests {
         let params = GenerationParams {
             prompt: "a red apple on a wooden table, photo".into(),
             negative_prompt: String::new(),
-            steps: Some(20),
+            steps: Some(std::env::var("FOOOCUSR_TEST_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(20)),
             cfg: Some(7.0),
             width: None,
             height: None,
             seed: Some(1),
-            scheduler: Some("ddim".into()),
+            scheduler: std::env::var("FOOOCUSR_TEST_SCHEDULER").ok(),
         };
         let (img, _) = pipeline.generate(&params)?;
         assert_eq!(img.dims(), &[1, 3, 512, 512]);
+        let mean = img.to_dtype(DType::F32)?.mean_all()?.to_scalar::<f32>()?;
+        println!("mean pixel {mean}");
+        assert!(mean > 10.0, "image noire (moyenne {mean})");
         std::fs::write(dir.join("e2e_xl.png"), crate::utils::tensor_to_png(&img)?)?;
+        Ok(())
+    }
+
+    /// Compare encodeurs de texte et UNet SDXL à diffusers (f32, CPU) :
+    /// `FOOOCUSR_TEST_WEIGHTS_XL=<dir> FOOOCUSR_REF_XL=<ref.safetensors>` (fichier de
+    /// référence produit avec diffusers : ctx_c, pooled_c, ctx_u, pooled_u, x, time_ids, eps).
+    #[test]
+    #[ignore]
+    fn sdxl_matches_diffusers() -> anyhow::Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("FOOOCUSR_TEST_WEIGHTS_XL")?);
+        let r = candle_core::safetensors::load(std::env::var("FOOOCUSR_REF_XL")?, &Device::Cpu)?;
+        let rel = |a: &Tensor, b: &Tensor| -> anyhow::Result<f32> {
+            let d = (a.to_dtype(DType::F32)? - b.to_dtype(DType::F32)?)?.abs()?.mean_all()?.to_scalar::<f32>()?;
+            let m = b.to_dtype(DType::F32)?.abs()?.mean_all()?.to_scalar::<f32>()?;
+            Ok(d / m)
+        };
+        let v = SdVersion::Xl;
+        let clip = CLIP::new(&dir.join("clip"), v, &Device::Cpu, DType::F32)?;
+        for (p, tag) in [("a red apple on a wooden table, photo", "c"), ("", "u")] {
+            let (ctx, pooled) = clip.encode_with_pooled(p)?;
+            let (e1, e2) = (rel(&ctx, &r[&format!("ctx_{tag}")])?, rel(&pooled.unwrap(), &r[&format!("pooled_{tag}")])?);
+            println!("[{tag}] ctx rel err {e1:.5}, pooled rel err {e2:.5}");
+            assert!(e1 < 1e-3 && e2 < 1e-3);
+        }
+        let files = crate::models::unet::unet_files(&dir);
+        for (second, dt) in [(None, DType::F32), (Some(&Device::Cpu), DType::F32), (None, DType::F16)] {
+            let unet = UNet::new(&files, v, &Device::Cpu, second, dt)?;
+            let f = |k: &str| r[k].to_dtype(dt);
+            let eps = unet.forward(&f("x")?, 500.0, &f("ctx_c")?, Some((&f("pooled_c")?, &f("time_ids")?)))?;
+            let e = rel(&eps, &r["eps"])?;
+            println!("UNet ({dt:?}, split: {}) rel err {e:.5}", second.is_some());
+            assert!(e < 1e-2);
+        }
         Ok(())
     }
 }

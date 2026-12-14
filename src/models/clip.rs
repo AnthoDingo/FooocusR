@@ -1,10 +1,7 @@
 use crate::models::sd::SdVersion;
 use anyhow::{Context, Result};
 use candle_core::{DType, Device, Module, Tensor, D};
-use candle_transformers::models::stable_diffusion::{
-    build_clip_transformer,
-    clip::{ClipTextTransformer, Config as ClipConfig},
-};
+use crate::models::clip_model::{ClipTextTransformer, Config as ClipConfig};
 use std::path::{Path, PathBuf};
 use tokenizers::Tokenizer;
 
@@ -42,9 +39,9 @@ impl TextEncoder {
             .with_context(|| format!("Token '{}' absent du tokenizer {:?}", EOS_TOKEN, tok_path))?;
 
         let weights = model_dir.join("model.safetensors");
-        let model = build_clip_transformer(config, &weights, device, dtype)
-            .with_context(|| format!("Chargement des poids CLIP {:?}", weights))?;
         let vb = unsafe { candle_nn::VarBuilder::from_mmaped_safetensors(&[&weights], dtype, device)? };
+        let model = ClipTextTransformer::new(vb.clone(), config)
+            .with_context(|| format!("Chargement des poids CLIP {:?}", weights))?;
         let projection = if vb.contains_tensor("text_projection.weight") {
             Some(vb.get_unchecked("text_projection.weight")?)
         } else {
