@@ -31,13 +31,13 @@ jobs:
             os: windows-2022
             cuda: "12.4.1"
             cudarc_version: "12040"
-            features: "--features cuda"
+            features: "--features cudnn"
             artifact: fooocusr-windows-x64-cuda12
           - variant: cuda
             os: windows-latest
             cuda: "13.5.0"
             cudarc_version: "13040"
-            features: "--features cuda"
+            features: "--features cudnn"
             artifact: fooocusr-windows-x64-cuda13
 
     env:
@@ -45,6 +45,8 @@ jobs:
       # interroger nvidia-smi, on fixe donc l'architecture cible (75 = Turing sm_75, ex. RTX 20xx / Quadro RTX ;
       # le PTX est JIT-compilé par le driver pour les GPU plus récents).
       CUDA_COMPUTE_CAP: "75"
+      # Seules versions de cuDNN connues de cudarc 0.19 : 8.9, 9.10, 9.21.
+      CUDNN_VERSION: "9.21.1"
       # Le Visual Studio du runner peut être plus récent que ceux validés par CUDA ;
       # CCCL 13 exige le préprocesseur conforme de MSVC (/Zc:preprocessor).
       NVCC_PREPEND_FLAGS: "-allow-unsupported-compiler -Xcompiler=/Zc:preprocessor"
@@ -67,6 +69,14 @@ jobs:
         "$root\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
         & "$root\bin\nvcc.exe" --version
 
+    # cuDNN : convolutions sans les énormes tampons im2col de candle (OOM du VAE en fin de génération).
+    - name: Install cuDNN ${{ env.CUDNN_VERSION }}
+      if: matrix.variant == 'cuda'
+      shell: pwsh
+      run: |
+        python .github/scripts/install_cudnn.py $env:CUDNN_VERSION ${{ matrix.cuda }} "C:\cuda\${{ matrix.cuda }}" windows-x86_64
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     # nvcc a besoin de cl.exe (MSVC) dans le PATH
     - name: Set up MSVC environment
       if: matrix.variant == 'cuda'
@@ -82,7 +92,7 @@ jobs:
     - name: Cache cargo
       uses: Swatinem/rust-cache@v2
       with:
-        key: ${{ matrix.os }}-${{ matrix.variant }}-${{ matrix.cuda }}
+        key: ${{ matrix.os }}-${{ matrix.variant }}-${{ matrix.cuda }}-cudnn
 
     - name: Build
       shell: pwsh
@@ -106,9 +116,12 @@ jobs:
         if ("${{ matrix.variant }}" -eq "cuda") {
           # DLL du runtime CUDA embarquées (redistribuables selon la licence NVIDIA, Attachment A) :
           # l'utilisateur n'a besoin que du pilote NVIDIA (nvcuda.dll), pas du CUDA Toolkit.
-          $patterns = @("cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "curand64_*.dll", "nvrtc64_*.dll", "nvrtc-builtins64_*.dll")
+          $patterns = @("cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "curand64_*.dll", "nvrtc64_*.dll", "nvrtc-builtins64_*.dll", "cudnn*64_*.dll")
           $dlls = Get-ChildItem -Path $env:CUDA_PATH -Recurse -File -Include $patterns
           $dlls | ForEach-Object { Write-Host "Bundling $($_.FullName)"; Copy-Item $_.FullName dist/fooocusr/ }
+          if (Test-Path "$env:CUDA_PATH\CUDNN_LICENSE") { Copy-Item "$env:CUDA_PATH\CUDNN_LICENSE" dist/fooocusr/docs/NVIDIA-CUDNN-LICENSE.txt }
+          # cuDNN 9 charge ses sous-bibliothèques à la demande (absentes des imports de l'exe).
+          if (-not (Test-Path dist/fooocusr/cudnn_cnn64_*.dll)) { Write-Error "cuDNN non embarqué"; exit 1 }
           if (Test-Path "$env:CUDA_PATH\LICENSE") { Copy-Item "$env:CUDA_PATH\LICENSE" dist/fooocusr/docs/NVIDIA-CUDA-LICENSE.txt }
 
           # Vérifie que toutes les DLL CUDA importées par l'exe sont dans le zip.
