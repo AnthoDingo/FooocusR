@@ -241,15 +241,20 @@ async fn run(args: Args) -> anyhow::Result<()> {
     }
     // SDXL sur des GPU de 8 Go : un pipeline par paire de GPU, UNet réparti sur les deux.
     let gpus_used = ids.iter().filter(|&&i| i < detected).count();
-    let split = match config.unet_split.to_ascii_lowercase().as_str() {
-        "on" | "true" | "yes" => gpus_used >= 2,
-        "off" | "false" | "no" => false,
-        _ => {
-            let mut c = config.clone();
-            c.resolve_auto();
-            gpus_used >= 2 && models::sd::SdVersion::parse(&c.sd_version).map(|v| v.is_xl()).unwrap_or(false)
-        }
-    };
+    let split = gpus_used >= 2
+        && match config.multi_gpu.to_ascii_lowercase().as_str() {
+            "split" | "on" | "true" | "yes" => true,
+            "parallel" | "off" | "false" | "no" => false,
+            "auto" | "" => {
+                let mut c = config.clone();
+                c.resolve_auto();
+                models::sd::SdVersion::parse(&c.sd_version).map(|v| v.is_xl()).unwrap_or(false)
+            }
+            other => {
+                log::error!("multi_gpu: valeur inconnue '{}' (attendu: auto, split ou parallel)", other);
+                std::process::exit(1);
+            }
+        };
     let groups: Vec<(usize, Option<usize>)> = if split {
         ids.chunks(2).map(|c| (c[0], c.get(1).copied())).collect()
     } else {

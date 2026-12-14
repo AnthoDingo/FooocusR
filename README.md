@@ -260,4 +260,8 @@ FOOOCUSR_TEST_WEIGHTS_XL=/path/to/sdxl cargo test --release -- --ignored
 
 Avec SDXL et au moins deux GPU, le UNet est réparti par défaut sur une paire de cartes
 (environ 2,8 Go de poids sur l'une et 2,4 Go sur l'autre en f16, au lieu de 5,1 Go sur chacune), et le VAE va sur la seconde.
-Réglage `"unet_split"` dans `config.json` : `"auto"` (défaut), `"on"` ou `"off"`.
+Réglage `"multi_gpu"` dans `config.json` :
+
+- `"parallel"` : une copie complète du modèle par GPU, une image par GPU en parallèle (le plus rapide si chaque carte peut contenir tout le modèle) ;
+- `"split"` : le UNet est réparti sur chaque paire de GPU, qui génère une image à la fois (SDXL sur des cartes de 8 Go) ;
+- `"auto"` (défaut) : `"split"` pour SDXL, `"parallel"` sinon.
