@@ -18,6 +18,8 @@ pub struct VAE {
     version: SdVersion,
     device: Device,
     f32_model: OnceLock<AutoEncoderKL>,
+    /// Dernier recours : VAE f32 sur CPU (chargé à la demande).
+    cpu_model: OnceLock<AutoEncoderKL>,
 }
 
 impl VAE {
@@ -32,6 +34,7 @@ impl VAE {
             version,
             device: device.clone(),
             f32_model: OnceLock::new(),
+            cpu_model: OnceLock::new(),
         })
     }
 
@@ -49,6 +52,26 @@ impl VAE {
     /// Latents [B, 4, h, w] -> image [B, 3, 8h, 8w] en u8 (0..255).
     pub fn decode(&self, z: &Tensor) -> Result<Tensor> {
         let z = (z.to_device(&self.device)?.to_dtype(DType::F32)? / self.scale)?;
+        let img = match self.decode_gpu(&z) {
+            Ok(img) => img,
+            Err(e) if is_oom(&e) && !self.device.is_cpu() => {
+                // Même par petites tuiles la carte est pleine : décodage sur CPU (lent mais sûr).
+                log::warn!("VAE still out of memory on {:?} ({}); decoding on CPU", self.device, e);
+                let m = match self.cpu_model.get() {
+                    Some(m) => m,
+                    None => {
+                        let m = self.version.sd_config().build_vae(&self.weights, &Device::Cpu, DType::F32)?;
+                        self.cpu_model.get_or_init(|| m)
+                    }
+                };
+                m.decode(&z.to_device(&Device::Cpu)?)?
+            }
+            Err(e) => return Err(e),
+        };
+        ((img / 2.)? + 0.5)?.clamp(0f32, 1f32)?.affine(255., 0.)?.to_dtype(DType::U8)
+    }
+
+    fn decode_gpu(&self, z: &Tensor) -> Result<Tensor> {
         let mut img = decode_fit(&self.model, &z.to_dtype(self.dtype)?)?;
         if self.dtype != DType::F32 && has_nan(&img)? {
             log::warn!(
@@ -62,9 +85,9 @@ impl VAE {
                     self.f32_model.get_or_init(|| m)
                 }
             };
-            img = decode_fit(m, &z)?;
+            img = decode_fit(m, z)?;
         }
-        ((img / 2.)? + 0.5)?.clamp(0f32, 1f32)?.affine(255., 0.)?.to_dtype(DType::U8)
+        Ok(img)
     }
 }
 
@@ -76,19 +99,32 @@ fn has_nan(t: &Tensor) -> Result<bool> {
 
 fn is_oom(e: &candle_core::Error) -> bool {
     let m = e.to_string().to_ascii_lowercase();
-    m.contains("out of memory") || m.contains("out_of_memory") || m.contains("alloc")
+    m.contains("out of memory") || m.contains("out_of_memory") || m.contains("alloc") || m.contains("memory")
 }
 
-/// Décode d'un bloc ; si la mémoire manque (grande image SDXL sur 8 Go), décode par tuiles.
+/// Décode d'un bloc ; si la mémoire manque, décode par tuiles de plus en plus petites
+/// (latents 64, 32 puis 16, soit 512, 256 et 128 px). Sans cuDNN, chaque convolution
+/// passe par un tampon im2col énorme aux derniers niveaux du décodeur (≈1,2 Go pour
+/// 512 px en f16), d'où des OOM en fin de génération même quand le UNet tient.
 fn decode_fit(model: &AutoEncoderKL, z: &Tensor) -> Result<Tensor> {
-    match model.decode(z) {
-        Ok(img) => img.to_dtype(DType::F32),
-        Err(e) if is_oom(&e) => {
-            log::warn!("VAE out of memory ({}); decoding in tiles", e);
-            decode_tiled(model, z, 64, 16)
+    let mut err = match model.decode(z) {
+        Ok(img) => return img.to_dtype(DType::F32),
+        Err(e) if is_oom(&e) => e,
+        Err(e) => return Err(e),
+    };
+    let (_, _, lh, lw) = z.dims4()?;
+    for (tile, overlap) in [(64, 16), (32, 8), (16, 4)] {
+        if tile >= lh.max(lw) && tile != 16 {
+            continue; // une tuile couvrant tout = le décodage qui vient d'échouer
         }
-        Err(e) => Err(e),
+        log::warn!("VAE out of memory ({}); decoding in {}px tiles", err, tile * 8);
+        match decode_tiled(model, z, tile, overlap) {
+            Ok(img) => return Ok(img),
+            Err(e) if is_oom(&e) => err = e,
+            Err(e) => return Err(e),
+        }
     }
+    Err(err)
 }
 
 /// Positions de départ des tuiles de taille `tile` (pas `tile - overlap`) couvrant `len`.
