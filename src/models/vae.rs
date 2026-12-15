@@ -51,7 +51,7 @@ impl VAE {
 
     /// Latents [B, 4, h, w] -> image [B, 3, 8h, 8w] en u8 (0..255).
     pub fn decode(&self, z: &Tensor) -> Result<Tensor> {
-        let z = (z.to_device(&self.device)?.to_dtype(DType::F32)? / self.scale)?;
+        let z = (crate::models::move_to(z, &self.device)?.to_dtype(DType::F32)? / self.scale)?;
         let img = match self.decode_gpu(&z) {
             Ok(img) => img,
             Err(e) if is_oom(&e) && !self.device.is_cpu() => {

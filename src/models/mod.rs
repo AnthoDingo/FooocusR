@@ -92,3 +92,16 @@ mod xl_weight_tests {
         Ok(())
     }
 }
+
+/// Déplace un tenseur vers `dev`. Entre deux GPU CUDA différents, la copie passe par le
+/// CPU : la copie directe de candle (`clone_dtod` sur le flux du GPU destination)
+/// n'attend pas la fin des calculs du GPU source et peut lire des données incomplètes
+/// (images bruitées / NaN avec le UNet réparti sur deux GPU).
+pub fn move_to(t: &candle_core::Tensor, dev: &candle_core::Device) -> candle_core::Result<candle_core::Tensor> {
+    let (src, same) = (t.device(), t.device().same_device(dev));
+    if src.is_cuda() && dev.is_cuda() && !same {
+        t.to_device(&candle_core::Device::Cpu)?.to_device(dev)
+    } else {
+        t.to_device(dev)
+    }
+}

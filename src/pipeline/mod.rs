@@ -249,7 +249,7 @@ impl DiffusionPipeline {
         // Moitiés [uncond] / [cond] : (contexte, pooled, ids ADM, ids normaux) sur leur appareil.
         let batched = helper.is_none() && !self.version.is_xl();
         let half = |k: usize, dev: &Device| -> candle_core::Result<[Option<Tensor>; 4]> {
-            let pick = |x: &Tensor| x.narrow(0, k, 1)?.to_device(dev);
+            let pick = |x: &Tensor| crate::models::move_to(&x.narrow(0, k, 1)?, dev);
             Ok([
                 Some(pick(&context)?),
                 added.as_ref().map(|a| pick(&a.0)).transpose()?,
@@ -274,7 +274,7 @@ impl DiffusionPipeline {
                 (Some(p), Some(ids)) => Some((p, ids)),
                 _ => None,
             };
-            unet.forward(&x.to_device(dev)?, t, part[0].as_ref().unwrap(), ex)
+            unet.forward(&crate::models::move_to(x, dev)?, t, part[0].as_ref().unwrap(), ex)
         };
 
         let timesteps = scheduler.timesteps().to_vec();
@@ -300,7 +300,7 @@ impl DiffusionPipeline {
                         let c = run(&self.unet, &self.device, &input, pc, t as f64, adm);
                         (hu.join().unwrap_or_else(|_| Err(candle_core::Error::Msg("helper GPU panicked".into()))), c)
                     });
-                    (u?.to_device(&self.device)?, c?)
+                    (crate::models::move_to(&u?, &self.device)?, c?)
                 } else {
                     let u = run(&self.unet, &self.device, &input, pu, t as f64, adm)?;
                     (u, run(&self.unet, &self.device, &input, pc, t as f64, adm)?)

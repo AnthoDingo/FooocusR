@@ -336,10 +336,10 @@ impl UNet2DConditionModel {
             };
             let (emb_r, ehs_r, res_r);
             let (emb_i, ehs_i, res_i) = if let Some(d2) = remote {
-                xs = xs.to_device(d2)?;
-                emb_r = emb.to_device(d2)?;
-                ehs_r = encoder_hidden_states.to_device(d2)?;
-                res_r = res_xs.iter().map(|t| t.to_device(d2)).collect::<Result<Vec<_>>>()?;
+                xs = crate::models::move_to(&xs, d2)?;
+                emb_r = crate::models::move_to(&emb, d2)?;
+                ehs_r = crate::models::move_to(encoder_hidden_states, d2)?;
+                res_r = res_xs.iter().map(|t| crate::models::move_to(t, d2)).collect::<Result<Vec<_>>>()?;
                 (&emb_r, &ehs_r, &res_r)
             } else {
                 (&emb, encoder_hidden_states, &res_xs)
@@ -355,7 +355,7 @@ impl UNet2DConditionModel {
                 )?,
             };
             if let (Some((d1, _)), Some(_)) = (&self.split, remote) {
-                xs = xs.to_device(d1)?;
+                xs = crate::models::move_to(&xs, d1)?;
             }
         }
         // 6. post-process
