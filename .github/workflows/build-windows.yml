@@ -185,3 +185,16 @@ jobs:
         count=$(gh release view "${{ steps.tag.outputs.tag }}" --repo "${{ github.repository }}" --json assets --jq '.assets | length')
         echo "Assets attachés : $count"
         test "$count" -eq "$(ls dist/*.zip | wc -l)"
+
+    # Ne garde que les 5 pre-releases les plus récentes de l'application (tags v*) ;
+    # les releases des poids de modèles (models-*) ne sont pas touchées.
+    - name: Prune old pre-releases
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh api "repos/${{ github.repository }}/releases?per_page=100" \
+          --jq '[.[] | select(.tag_name | startswith("v"))] | sort_by(.published_at) | reverse | .[5:] | .[].tag_name' |
+        while read -r tag; do
+          echo "Suppression de la release $tag"
+          gh release delete "$tag" --yes --repo "${{ github.repository }}"
+        done
