@@ -34,6 +34,11 @@ Get a zip from the [releases page](https://github.com/FrApp42/FooocusR/releases)
 The CUDA zips bundle the CUDA runtime DLLs (keep them next to `fooocusr.exe`); only an
 NVIDIA driver is required. CUDA builds target **Turing (RTX 20xx, Quadro RTX, T4) or newer** GPUs.
 
+To update an existing install, `*-update.zip` is much smaller: it holds `fooocusr.exe` and its
+files plus only the DLLs that changed since the previous pre-release. Unzip it over the previous
+install (overwrite). If you skipped a release, use the full zip. `*.files.txt` lists every file of
+the full zip with its SHA-256.
+
 ## Model weights
 
 **Recommended: Juggernaut XL** (SDXL fine-tune, the default model of Fooocus). Download every

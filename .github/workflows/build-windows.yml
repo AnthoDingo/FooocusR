@@ -167,13 +167,58 @@ jobs:
         }
         Compress-Archive -Path dist/fooocusr/* -DestinationPath dist/${{ matrix.artifact }}.zip -Force
 
+    # Zip de mise à jour : le programme et ses fichiers, plus seulement les DLL qui ont
+    # changé depuis la release précédente. La liste des fichiers avec leur SHA-256
+    # (<variante>.files.txt) est publiée à chaque release pour servir de base à la suivante.
+    - name: Package update zip
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        $name = "${{ matrix.artifact }}"
+        $root = (Resolve-Path dist/fooocusr).Path
+        $files = Get-ChildItem $root -Recurse -File
+        $manifest = $files | ForEach-Object {
+          $rel = $_.FullName.Substring($root.Length + 1).Replace('\', '/')
+          "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $rel"
+        }
+        $manifest | Set-Content -Encoding utf8 "dist/$name.files.txt"
+
+        # Liste de la release précédente la plus récente qui en a une (aucune : toutes les DLL).
+        $prev = @{}
+        $tags = gh api "repos/${{ github.repository }}/releases?per_page=30" --jq '.[] | select(.tag_name | startswith("v")) | .tag_name'
+        foreach ($t in $tags) {
+          if ($t -eq "${{ needs.release.outputs.tag }}") { continue }
+          gh release download $t --repo "${{ github.repository }}" --pattern "$name.files.txt" --dir prev --clobber 2>$null
+          if ($LASTEXITCODE -eq 0 -and (Test-Path "prev/$name.files.txt")) {
+            Write-Host "Comparaison avec $t"
+            Get-Content "prev/$name.files.txt" | ForEach-Object { $h, $f = $_ -split '  ', 2; $prev[$f] = $h }
+            break
+          }
+        }
+        if ($prev.Count -eq 0) { Write-Host "Pas de release précédente avec une liste : toutes les DLL sont incluses" }
+
+        New-Item -ItemType Directory -Force -Path dist/update | Out-Null
+        foreach ($line in $manifest) {
+          $h, $rel = $line -split '  ', 2
+          if ($rel -like '*.dll' -and $prev[$rel] -eq $h) { continue }
+          $dst = Join-Path dist/update $rel
+          New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+          Copy-Item (Join-Path $root $rel) $dst
+          Write-Host "Mise à jour : $rel"
+        }
+        Compress-Archive -Path dist/update/* -DestinationPath "dist/$name-update.zip" -Force
+        Get-Item "dist/$name.zip", "dist/$name-update.zip" | ForEach-Object { Write-Host "$($_.Name) : $([math]::Round($_.Length / 1MB, 1)) Mo" }
+        # Un `gh release download` sans liste a laissé un code d'erreur : ce n'est pas un échec.
+        $global:LASTEXITCODE = 0
+
     - name: Upload to pre-release
       if: needs.release.outputs.tag != ''
       shell: pwsh
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh release upload "${{ needs.release.outputs.tag }}" dist/${{ matrix.artifact }}.zip --clobber --repo "${{ github.repository }}"
+        gh release upload "${{ needs.release.outputs.tag }}" dist/${{ matrix.artifact }}.zip dist/${{ matrix.artifact }}-update.zip dist/${{ matrix.artifact }}.files.txt --clobber --repo "${{ github.repository }}"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   finalize:
@@ -188,7 +233,7 @@ jobs:
       run: |
         count=$(gh release view "${{ needs.release.outputs.tag }}" --repo "${{ github.repository }}" --json assets --jq '.assets | length')
         echo "Assets attachés : $count"
-        test "$count" -eq 3
+        test "$count" -eq 9  # 3 variantes x (zip complet, zip de mise à jour, liste des fichiers)
 
     # Ne garde que les 5 pre-releases les plus récentes de l'application (tags v*) ;
     # les releases des poids de modèles (models-*) ne sont pas touchées.
