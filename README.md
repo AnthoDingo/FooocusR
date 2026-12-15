@@ -41,6 +41,12 @@ the full zip with its SHA-256.
 
 ## Model weights
 
+**Automatic download:** start with `--download-models`, or set `"auto_download_models": true` in
+`config.json`, and FooocusR downloads the missing files into `models_dir` (f16, diffusers format):
+Juggernaut XL v9 + the fp16-fix VAE for `xl` (and for `auto` when the folder is empty), SDXL Turbo for
+`xl_turbo`, SD 1.5 for `v1.5`. About 7 GB for SDXL. An interrupted download resumes where it stopped.
+The proxy (`HTTPS_PROXY`) and the system certificate store are used; set `HF_TOKEN` for gated models.
+
 **Recommended: Juggernaut XL** (SDXL fine-tune, the default model of Fooocus). Download every
 `fooocusr-models-juggernaut-xl-part*.zip` from the
 [models-juggernaut-xl release](https://github.com/FrApp42/FooocusR/releases/tag/models-juggernaut-xl), unzip them
@@ -112,6 +118,7 @@ Command-line arguments override the values from `config.json` when they are give
 | `--self-test-steps <N>` | Steps for the self-test generation | `8` |
 | `--self-test-size <PX>` | Self-test image size (square, multiple of 64) | native resolution |
 | `--gpus <all\|LIST>` | Devices to use: `all`, or indices such as `0,1` (overrides `gpu_ids`) | `gpu_ids` |
+| `--download-models` | Download missing model weights from Hugging Face before starting (same as `auto_download_models`) | off |
 | `--install-service` | Install as a system service started at boot, then exit (admin/root) | — |
 | `--uninstall-service` | Stop and remove the system service, then exit (admin/root) | — |
 | `--service-name <NAME>` | Service name for the two options above | `FooocusR` |
@@ -191,6 +198,7 @@ All fields are optional; missing fields take their default.
 | `styles_dir` | Folder with user style files (`*.json`) | `<models_dir>/../styles` |
 | `prompt_expansion` | Expand prompts by default | `false` |
 | `auto_translate` | Translate non-English prompts to English (needs `models/translate/`) | `true` |
+| `auto_download_models` | Download missing model weights from Hugging Face at startup (bool) | `false` |
 | `api_keys` | API keys; if non-empty, `/v1/*` and `/api/*` require one | `[]` |
 | `cors_allowed_origins` | Allowed CORS origins (`[]` = same origin only, `["*"]` = any) | `[]` |
 | `rate_limit_per_minute` | Max POST requests per minute per key or IP (`0` = unlimited) | `30` |

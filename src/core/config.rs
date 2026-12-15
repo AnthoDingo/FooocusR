@@ -95,6 +95,10 @@ pub struct Config {
     /// Write each generated PNG to output_dir/YYYY-MM-DD/<timestamp>_<seed>.png.
     #[serde(default = "default_true")]
     pub save_outputs: bool,
+
+    /// Télécharge depuis Hugging Face les poids manquants au démarrage (aussi : --download-models).
+    #[serde(default)]
+    pub auto_download_models: bool,
 }
 
 fn default_max_concurrent_jobs() -> usize {
@@ -163,6 +167,7 @@ impl Default for Config {
             job_ttl_secs: default_job_ttl_secs(),
             max_finished_jobs: default_max_finished_jobs(),
             save_outputs: true,
+            auto_download_models: false,
         }
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 mod api;
 mod core;
+mod download;
 mod health;
 mod jobs;
 mod models;
@@ -104,6 +105,11 @@ struct Args {
     /// Self-test image size (square, multiple of 64); default = native resolution of the model
     #[arg(long)]
     self_test_size: Option<u32>,
+
+    /// Download missing model weights from Hugging Face before starting (Juggernaut XL for
+    /// SDXL / "auto", SD 1.5, SDXL Turbo). Same as "auto_download_models": true in config.json
+    #[arg(long, default_value_t = false)]
+    download_models: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -170,6 +176,16 @@ async fn run(args: Args) -> anyhow::Result<()> {
     }
     if let Some(v) = &args.sd_version {
         config.sd_version = v.clone();
+    }
+    // Poids manquants téléchargés avant la détection « auto » de la version (qui
+    // regarde les dossiers présents).
+    config.auto_download_models |= args.download_models;
+    if config.auto_download_models {
+        let version = download::version_to_fetch(&config.models_dir, &config.sd_version)?;
+        let dir = config.models_dir.clone();
+        tokio::task::spawn_blocking(move || download::ensure_models(&dir, version))
+            .await?
+            .map_err(|e| anyhow::anyhow!("Échec du téléchargement des modèles : {:#}", e))?;
     }
     // "auto" / 0 → réglages recommandés pour le modèle trouvé (ceux de Fooocus pour SDXL).
     config.resolve_auto();
