@@ -10,8 +10,43 @@ permissions:
   contents: read
 
 jobs:
+  # Pre-release créée avant les builds : chaque build y envoie directement son zip.
+  # Pas d'artifacts GitHub Actions (≈2 Go par run), qui saturaient le quota de stockage ;
+  # les fichiers des releases, eux, ne comptent pas dans ce quota.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Compute tag
+      id: tag
+      run: |
+        # major.minor de Cargo.toml, patch = numéro du run (0.1.0 -> v0.1.23)
+        version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+        echo "tag=v$(echo "$version" | cut -d. -f1,2).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+    - name: Create pre-release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag="${{ steps.tag.outputs.tag }}"
+        gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+          gh release create "$tag" --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --prerelease --title "FooocusR $tag" --generate-notes
+
   build:
+    needs: release
+    # Sur les pull requests, `release` est sauté : on compile et teste quand même.
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -132,59 +167,28 @@ jobs:
         }
         Compress-Archive -Path dist/fooocusr/* -DestinationPath dist/${{ matrix.artifact }}.zip -Force
 
-    - name: Upload build artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: ${{ matrix.artifact }}
-        path: dist/${{ matrix.artifact }}.zip
-        # Le zip est republié dans la pre-release : inutile de le garder (quota de stockage).
-        retention-days: 1
-
-  prerelease:
-    # Publie une pre-release à chaque push sur main (pas sur les pull requests)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
-    - name: Download build artifacts
-      uses: actions/download-artifact@v4
-      with:
-        pattern: fooocusr-windows-x64*
-        path: dist
-        merge-multiple: true
-
-    - name: Compute tag
-      id: tag
-      run: |
-        # major.minor de Cargo.toml, patch = numéro du run (0.1.0 -> v0.1.23)
-        version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
-        echo "tag=v$(echo "$version" | cut -d. -f1,2).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-
-    - name: Publish pre-release
-      uses: softprops/action-gh-release@v2
-      with:
-        tag_name: ${{ steps.tag.outputs.tag }}
-        target_commitish: ${{ github.sha }}
-        name: FooocusR ${{ steps.tag.outputs.tag }}
-        prerelease: true
-        generate_release_notes: true
-
-    # Envoi séquentiel et vérifié des zips (l'envoi parallèle de l'action a perdu des fichiers)
-    - name: Upload release assets
+    - name: Upload to pre-release
+      if: needs.release.outputs.tag != ''
+      shell: pwsh
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        ls -la dist
-        gh release upload "${{ steps.tag.outputs.tag }}" dist/*.zip --clobber --repo "${{ github.repository }}"
-        count=$(gh release view "${{ steps.tag.outputs.tag }}" --repo "${{ github.repository }}" --json assets --jq '.assets | length')
+        gh release upload "${{ needs.release.outputs.tag }}" dist/${{ matrix.artifact }}.zip --clobber --repo "${{ github.repository }}"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  finalize:
+    needs: [release, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Check release assets
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        count=$(gh release view "${{ needs.release.outputs.tag }}" --repo "${{ github.repository }}" --json assets --jq '.assets | length')
         echo "Assets attachés : $count"
-        test "$count" -eq "$(ls dist/*.zip | wc -l)"
+        test "$count" -eq 3
 
     # Ne garde que les 5 pre-releases les plus récentes de l'application (tags v*) ;
     # les releases des poids de modèles (models-*) ne sont pas touchées.
