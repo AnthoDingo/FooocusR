@@ -33,6 +33,18 @@ pub fn validate_prompt(field: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Nettoie un prompt avant usage : les caractères de contrôle (retours à la ligne,
+/// tabulations, NUL, séquences d'échappement de terminal ESC…) et les caractères de
+/// mise en forme invisibles (marques bidi U+202A..U+202E / U+2066..U+2069, espaces de
+/// largeur nulle) deviennent des espaces. Ils ne servent à rien pour l'encodeur de
+/// texte, et permettraient de falsifier les logs, de piloter un terminal qui les
+/// affiche ou de produire des métadonnées PNG non conformes (NUL dans tEXt).
+pub fn clean_prompt(text: &str) -> String {
+    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let s: String = text.chars().map(|c| if c.is_control() || invisible(c) { ' ' } else { c }).collect();
+    s.trim().to_string()
+}
+
 /// Parses a comma-separated key list (empty entries ignored).
 pub fn parse_key_list(s: &str) -> Vec<String> {
     s.split(',').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect()
@@ -216,9 +228,23 @@ pub fn cors_layer(origins: &[String]) -> Option<CorsLayer> {
 }
 
 /// Wraps a router with body limit, auth/rate-limit guard and CORS (outermost).
+/// En-têtes de sécurité sur toutes les réponses : pas d'interprétation d'un contenu
+/// sous un autre type MIME, pas d'affichage dans un cadre d'un autre site
+/// (clickjacking), pas d'URL envoyée en référent.
+async fn security_headers(req: axum::extract::Request, next: middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    res
+}
+
 pub fn apply(router: Router, sec: Arc<Security>) -> Router {
     let cors = cors_layer(&sec.cors_origins);
     let router = router
+        .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn_with_state(sec, guard))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
     match cors {
@@ -395,6 +421,13 @@ mod tests {
         assert_eq!(parse_key_list(" a, ,b,"), vec!["a", "b"]);
         assert!(validate_prompt("prompt", &"x".repeat(MAX_PROMPT_CHARS)).is_ok());
         assert!(validate_prompt("prompt", &"x".repeat(MAX_PROMPT_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn cleans_control_and_invisible_characters() {
+        assert_eq!(clean_prompt("a pug\nINFO fake log\x1b[31m\0"), "a pug INFO fake log [31m");
+        assert_eq!(clean_prompt("a\u{202E}b\u{200B}c"), "a b c");
+        assert_eq!(clean_prompt("  un chat, https://example.com/x?y=1  "), "un chat, https://example.com/x?y=1");
         assert!(is_loopback("127.0.0.1") && is_loopback("::1") && is_loopback("localhost"));
         assert!(!is_loopback("0.0.0.0"));
     }

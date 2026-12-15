@@ -166,6 +166,9 @@ pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> 
     let bad = |m: String| (StatusCode::BAD_REQUEST, m);
     crate::security::validate_prompt("prompt", &payload.prompt).map_err(bad)?;
     crate::security::validate_prompt("negative_prompt", payload.negative_prompt.as_deref().unwrap_or("")).map_err(bad)?;
+    let mut payload = payload;
+    payload.prompt = crate::security::clean_prompt(&payload.prompt);
+    payload.negative_prompt = payload.negative_prompt.as_deref().map(crate::security::clean_prompt);
     let n = payload.n.unwrap_or(1);
     if !(1..=MAX_N).contains(&n) {
         return Err(bad(format!("n must be between 1 and {}, got {}", MAX_N, n)));
@@ -185,7 +188,7 @@ pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> 
             let run = || -> anyhow::Result<()> {
                 let (p, lang) = crate::translate::auto(models_dir, &user_prompt)?;
                 if let Some(lang) = lang {
-                    log::info!("Prompt translated from {}: '{}' -> '{}'", lang, user_prompt, p);
+                    log::info!("Prompt translated from {}: {:?} -> {:?}", lang, user_prompt, p);
                 }
                 user_prompt = p;
                 let (n, lang) = crate::translate::auto(models_dir, &user_negative)?;
@@ -225,7 +228,7 @@ pub fn prepare_job(pipeline: &DiffusionPipeline, payload: GenerationRequest) -> 
         "Generation request: size={}x{} n={} steps={:?} cfg={:?} seed={} styles=[{}] prompt_chars={}",
         width, height, n, payload.steps, payload.cfg, base_seed, style, prompt.chars().count()
     );
-    log::debug!("Prompt='{}' Negative='{}'", prompt, negative_prompt);
+    log::debug!("Prompt={:?} Negative={:?}", prompt, negative_prompt);
 
     Ok(GenerationJob {
         prompt,

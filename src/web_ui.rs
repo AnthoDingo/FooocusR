@@ -19,7 +19,9 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
             .into_boxed_str(),
     );
     let app = Router::new()
-        .route("/", get(move || async move { Html(page) }))
+        // CSP : la page ne peut charger ou contacter que ce serveur (pas de script, d'image
+        // ni de requête vers un autre site, même si du texte injecté y parvenait).
+        .route("/", get(move || async move { ([(axum::http::header::CONTENT_SECURITY_POLICY, UI_CSP)], Html(page)) }))
         // Même logique que l'API OpenAI-compatible
         .route("/api/generate", post(crate::api::handle_generation))
         .route("/api/jobs", post(crate::api::submit_job))
@@ -39,6 +41,9 @@ pub async fn start_web_server(pipeline: Arc<DiffusionPipeline>, jobs: Arc<JobQue
 }
 
 
+
+const UI_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 /// Réglages par défaut transmis à la page (JSON ; `<` échappé pour rester dans le <script>).
 fn ui_defaults(config: &Config) -> String {
