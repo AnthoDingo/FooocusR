@@ -3,6 +3,8 @@ name: Build for Windows
 on:
   push:
     branches: [ main ]
+    # Un tag vX.Y.Z poussé publie une release définitive (pas une pre-release).
+    tags: [ 'v*.*.*' ]
   pull_request:
     branches: [ main ]
 
@@ -14,7 +16,7 @@ jobs:
   # Pas d'artifacts GitHub Actions (≈2 Go par run), qui saturaient le quota de stockage ;
   # les fichiers des releases, eux, ne comptent pas dans ce quota.
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -27,18 +29,27 @@ jobs:
     - name: Compute tag
       id: tag
       run: |
-        # major.minor de Cargo.toml, patch = numéro du run (0.1.0 -> v0.1.23)
-        version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
-        echo "tag=v$(echo "$version" | cut -d. -f1,2).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+        if [ "${{ github.ref_type }}" = "tag" ]; then
+          # Tag poussé : release définitive sous ce tag.
+          echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
+        else
+          # Push sur main : pre-release, major.minor de Cargo.toml, patch = numéro du run (v1.0.23)
+          version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          echo "tag=v$(echo "$version" | cut -d. -f1,2).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=true" >> "$GITHUB_OUTPUT"
+        fi
 
-    - name: Create pre-release
+    - name: Create release
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         tag="${{ steps.tag.outputs.tag }}"
+        pre=""
+        [ "${{ steps.tag.outputs.prerelease }}" = "true" ] && pre="--prerelease"
         gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
           gh release create "$tag" --repo "${{ github.repository }}" --target "${{ github.sha }}" \
-            --prerelease --title "FooocusR $tag" --generate-notes
+            $pre --title "FooocusR $tag" --generate-notes
 
   build:
     needs: release
@@ -248,14 +259,15 @@ jobs:
         echo "Assets attachés : $count"
         test "$count" -eq 9  # 3 variantes x (zip complet, zip de mise à jour, liste des fichiers)
 
-    # Ne garde que les 5 pre-releases les plus récentes de l'application (tags v*) ;
+    # Ne garde que les 5 pre-releases les plus récentes de l'application (tags v*) ; les
+    # releases définitives (v1.0.0...) sont toutes conservées ;
     # les releases des poids de modèles (models-*) ne sont pas touchées.
     - name: Prune old pre-releases
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         gh api "repos/${{ github.repository }}/releases?per_page=100" \
-          --jq '[.[] | select(.tag_name | startswith("v"))] | sort_by(.published_at) | reverse | .[5:] | .[].tag_name' |
+          --jq '[.[] | select(.prerelease) | select(.tag_name | startswith("v"))] | sort_by(.published_at) | reverse | .[5:] | .[].tag_name' |
         while read -r tag; do
           echo "Suppression de la release $tag"
           gh release delete "$tag" --yes --repo "${{ github.repository }}"
