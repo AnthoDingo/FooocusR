@@ -184,19 +184,32 @@ jobs:
         }
         $manifest | Set-Content -Encoding utf8 "dist/$name.files.txt"
 
-        # Liste de la release précédente la plus récente qui en a une (aucune : toutes les DLL).
+        # Release (ou pre-release) précédente la plus récente : sa liste .files.txt si elle en
+        # a une, sinon les empreintes calculées à partir de son zip complet.
         $prev = @{}
-        $tags = gh api "repos/${{ github.repository }}/releases?per_page=30" --jq '.[] | select(.tag_name | startswith("v")) | .tag_name'
+        $tags = gh api "repos/${{ github.repository }}/releases?per_page=30" --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("v"))] | sort_by(.published_at) | reverse | .[].tag_name'
         foreach ($t in $tags) {
           if ($t -eq "${{ needs.release.outputs.tag }}") { continue }
           gh release download $t --repo "${{ github.repository }}" --pattern "$name.files.txt" --dir prev --clobber 2>$null
           if ($LASTEXITCODE -eq 0 -and (Test-Path "prev/$name.files.txt")) {
-            Write-Host "Comparaison avec $t"
+            Write-Host "Comparaison avec la liste de $t"
             Get-Content "prev/$name.files.txt" | ForEach-Object { $h, $f = $_ -split '  ', 2; $prev[$f] = $h }
             break
           }
+          gh release download $t --repo "${{ github.repository }}" --pattern "$name.zip" --dir prev --clobber 2>$null
+          if ($LASTEXITCODE -eq 0 -and (Test-Path "prev/$name.zip")) {
+            Write-Host "Comparaison avec le zip complet de $t"
+            Expand-Archive "prev/$name.zip" -DestinationPath prev/x -Force
+            $proot = (Resolve-Path prev/x).Path
+            Get-ChildItem $proot -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring($proot.Length + 1).Replace('\', '/')
+              $prev[$rel] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            }
+            Remove-Item prev -Recurse -Force
+            break
+          }
         }
-        if ($prev.Count -eq 0) { Write-Host "Pas de release précédente avec une liste : toutes les DLL sont incluses" }
+        if ($prev.Count -eq 0) { Write-Host "Aucune release précédente : toutes les DLL sont incluses" }
 
         New-Item -ItemType Directory -Force -Path dist/update | Out-Null
         foreach ($line in $manifest) {
