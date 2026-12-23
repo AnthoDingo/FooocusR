@@ -309,10 +309,42 @@ struct JobRecord {
     finished_instant: Option<Instant>,
     cancel: Arc<AtomicBool>,
     done: watch::Sender<bool>,
+    /// Steps already counted in the metrics.
+    counted_steps: usize,
+    /// Running jobs: end of the time already counted in the metrics.
+    counted_until: Option<Instant>,
+}
+
+/// Cumulative counters since startup (`GET /metrics`).
+#[derive(Debug, Clone, Default)]
+pub struct JobMetrics {
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    /// Submissions refused because the queue was full.
+    pub rejected: u64,
+    pub images: u64,
+    pub steps: u64,
+    pub generation_seconds: f64,
+}
+
+impl JobMetrics {
+    /// Counts the time elapsed since the last call, and the steps completed since then.
+    fn advance(&mut self, r: &mut JobRecord, step: usize) {
+        // Images generated in parallel may report out of order: never count backwards.
+        self.steps += step.saturating_sub(r.counted_steps) as u64;
+        r.counted_steps = r.counted_steps.max(step);
+        if let Some(t) = r.counted_until.as_mut() {
+            let now = Instant::now();
+            self.generation_seconds += now.duration_since(*t).as_secs_f64();
+            *t = now;
+        }
+    }
 }
 
 #[derive(Default)]
 struct Inner {
+    metrics: JobMetrics,
     jobs: HashMap<String, JobRecord>,
     pending: VecDeque<String>,
     /// Finished job ids, oldest first.
@@ -381,6 +413,7 @@ impl JobQueue {
         self.purge_expired_at(Instant::now());
         let mut inner = self.inner.lock().unwrap();
         if inner.pending.len() >= self.limits.max_queue_size {
+            inner.metrics.rejected += 1;
             return Err(SubmitError::QueueFull { capacity: self.limits.max_queue_size });
         }
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -399,6 +432,8 @@ impl JobQueue {
                 finished_instant: None,
                 cancel: Arc::new(AtomicBool::new(false)),
                 done,
+                counted_steps: 0,
+                counted_until: None,
             },
         );
         inner.pending.push_back(id.clone());
@@ -457,10 +492,14 @@ impl JobQueue {
         self.get(id)
     }
 
-    /// Number of jobs waiting / running (e.g. for a health endpoint).
-    #[allow(dead_code)]
+    /// Number of jobs waiting / running.
     pub fn stats(&self) -> (usize, usize) {
         (self.inner.lock().unwrap().pending.len(), self.running.load(Ordering::Relaxed))
+    }
+
+    /// Counters accumulated since startup.
+    pub fn metrics(&self) -> JobMetrics {
+        self.inner.lock().unwrap().metrics.clone()
     }
 
     /// Removes finished jobs older than the TTL (relative to `now`) and enforces the cap.
@@ -493,7 +532,16 @@ impl JobQueue {
     }
 
     fn finish(inner: &mut Inner, id: &str, status: JobStatus, result: Option<GenerationResponse>, error: Option<String>) {
-        if let Some(r) = inner.jobs.get_mut(id) {
+        let Inner { jobs, metrics, .. } = &mut *inner;
+        if let Some(r) = jobs.get_mut(id) {
+            metrics.advance(r, 0);
+            match status {
+                JobStatus::Succeeded => metrics.succeeded += 1,
+                JobStatus::Failed => metrics.failed += 1,
+                JobStatus::Cancelled => metrics.cancelled += 1,
+                JobStatus::Queued | JobStatus::Running => {}
+            }
+            metrics.images += result.as_ref().map_or(0, |r| r.data.len() as u64);
             r.status = status;
             r.result = result;
             r.error = error;
@@ -515,6 +563,7 @@ impl JobQueue {
                         if r.status == JobStatus::Queued {
                             if let Some(job) = r.job.take() {
                                 r.status = JobStatus::Running;
+                                r.counted_until = Some(Instant::now());
                                 found = Some((id, job, Arc::clone(&r.cancel)));
                                 break;
                             }
@@ -534,7 +583,10 @@ impl JobQueue {
             let flag = Arc::clone(&cancel);
             let outcome = tokio::task::spawn_blocking(move || {
                 let progress = |step: usize, total: usize| {
-                    if let Some(r) = q.inner.lock().unwrap().jobs.get_mut(&job_id) {
+                    let mut inner = q.inner.lock().unwrap();
+                    let Inner { jobs, metrics, .. } = &mut *inner;
+                    if let Some(r) = jobs.get_mut(&job_id) {
+                        metrics.advance(r, step);
                         r.progress = Some(JobProgress { step, total });
                     }
                     !flag.load(Ordering::SeqCst)
@@ -693,6 +745,58 @@ mod tests {
         assert_eq!(*fake.order.lock().unwrap(), vec!["r", "n"]);
         assert_eq!(q.cancel(&next).err(), Some(CancelError::AlreadyFinished(JobStatus::Succeeded)));
         assert_eq!(q.cancel("nope").err(), Some(CancelError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn metrics_count_outcomes_steps_and_images() {
+        let (tx, rx) = mpsc::channel();
+        let fake = Arc::new(Fake { order: Mutex::new(vec![]), gate: Some(Mutex::new(rx)) });
+        // max_finished = 0: counters must survive the purge of finished jobs.
+        let q = JobQueue::start(fake, QueueLimits { max_finished: 0, ..limits(2) });
+        let (ok, _) = q.submit(GenerationJob { steps: Some(3), ..job("ok") }).unwrap();
+        wait_status(&q, &ok, JobStatus::Running).await;
+        let (queued, _) = q.submit(job("q")).unwrap();
+        let (fail, _) = q.submit(job("fail")).unwrap();
+        assert!(q.submit(job("rejected")).is_err());
+        let _ = q.cancel(&queued);
+        // Steps are visible while the job is still running.
+        tx.send(()).unwrap();
+        for _ in 0..500 {
+            if q.metrics().steps == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!((q.metrics().steps, q.metrics().succeeded), (1, 0));
+        drop(tx);
+        q.wait(&fail).await;
+        let m = q.metrics();
+        assert_eq!((m.succeeded, m.failed, m.cancelled, m.rejected), (1, 1, 1, 1));
+        assert_eq!((m.images, m.steps), (1, 3));
+        assert!(m.generation_seconds > 0.0);
+    }
+
+    #[test]
+    fn metrics_ignore_out_of_order_progress() {
+        let mut m = JobMetrics::default();
+        let mut r = JobRecord {
+            job: None,
+            status: JobStatus::Running,
+            progress: None,
+            result: None,
+            error: None,
+            created_at: 0,
+            finished_at: None,
+            finished_instant: None,
+            cancel: Arc::default(),
+            done: watch::channel(false).0,
+            counted_steps: 0,
+            counted_until: None,
+        };
+        for step in [1, 3, 2, 4] {
+            m.advance(&mut r, step);
+        }
+        assert_eq!(m.steps, 4);
     }
 
     #[tokio::test]

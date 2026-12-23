@@ -7,6 +7,7 @@ mod core;
 mod download;
 mod health;
 mod jobs;
+mod metrics;
 mod models;
 mod pipeline;
 mod prompt_expansion;
@@ -65,6 +66,10 @@ struct Args {
     /// Enable Swagger documentation
     #[arg(long, default_value_t = false)]
     enable_swagger: bool,
+
+    /// Enable the Prometheus-compatible metrics endpoint (GET /metrics on the API server)
+    #[arg(long, default_value_t = false)]
+    metrics: bool,
 
     /// Devices to use: "all" (every detected GPU) or a comma-separated list of indices, e.g. "0,1".
     /// Overrides `gpu_ids` from config.json
@@ -191,6 +196,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
     config.resolve_auto();
     config.disable_ui |= args.disable_ui;
     config.enable_swagger |= args.enable_swagger;
+    config.metrics |= args.metrics;
     if let Some(a) = args.api_addr {
         config.api_addr = a;
     }

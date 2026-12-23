@@ -1,6 +1,6 @@
 //! Security layers: API key auth, per-client rate limiting, CORS and body limits.
 //!
-//! Protected paths are `/v1/*` (API server) and `/api/*` (web UI server);
+//! Protected paths are `/v1/*` and `/metrics` (API server) and `/api/*` (web UI server);
 //! everything else (UI page, `/health`, `/docs`, `/swagger.yaml`) stays public.
 
 use crate::core::config::Config;
@@ -150,7 +150,7 @@ fn presented_key(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn is_protected(path: &str) -> bool {
-    path.starts_with("/v1/") || path == "/v1" || path.starts_with("/api/") || path == "/api"
+    path.starts_with("/v1/") || path == "/v1" || path.starts_with("/api/") || path == "/api" || path == "/metrics"
 }
 
 fn json_error(status: StatusCode, kind: &str, message: &str) -> Response {
@@ -296,6 +296,7 @@ mod tests {
             .route("/v1/styles", get(|| async { "ok" }))
             .route("/api/x", post(|| async { "ok" }))
             .route("/", get(|| async { "page" }))
+            .route("/metrics", get(|| async { "ok" }))
             .route("/health", get(|| async { "up" }));
         apply(r, Arc::new(sec))
     }
@@ -342,6 +343,7 @@ mod tests {
         assert_eq!(send(&a, get("/")).await.status(), 200);
         assert_eq!(send(&a, get("/health")).await.status(), 200);
         assert_eq!(send(&a, get("/v1/styles")).await.status(), 401);
+        assert_eq!(send(&a, get("/metrics")).await.status(), 401);
     }
 
     #[tokio::test]

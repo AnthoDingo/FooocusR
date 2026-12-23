@@ -53,6 +53,9 @@ pub struct Config {
     pub disable_ui: bool,
     #[serde(default)]
     pub enable_swagger: bool,
+    /// Serve Prometheus metrics on GET /metrics (also: --metrics).
+    #[serde(default)]
+    pub metrics: bool,
 
     // Styles & prompt expansion
     /// User styles directory (default: models_dir/../styles).
@@ -156,6 +159,7 @@ impl Default for Config {
             ui_port: 7860,
             disable_ui: false,
             enable_swagger: false,
+            metrics: false,
             styles_dir: None,
             prompt_expansion: false,
             auto_translate: true,

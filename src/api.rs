@@ -101,8 +101,9 @@ pub async fn start_server(
         .route("/v1/styles", get(list_styles))
         .route("/v1/outputs/*file", axum::routing::delete(delete_output))
         .with_state(pipeline)
-        .layer(Extension(jobs))
-        .merge(crate::health::router(health));
+        .layer(Extension(Arc::clone(&jobs)))
+        .merge(crate::health::router(health))
+        .merge(crate::metrics::router(jobs, config.metrics));
 
     if config.enable_swagger {
         app = app

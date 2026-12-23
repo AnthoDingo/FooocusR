@@ -5,7 +5,7 @@ info:
     OpenAI-compatible API for image generation.
     The server binds to 127.0.0.1 by default; use `--api-addr 0.0.0.0` (or `api_addr` in
     config.json) to expose it, ideally together with API keys.
-    When `api_keys` (or the FOOOCUSR_API_KEYS env var) is set, every /v1 endpoint requires
+    When `api_keys` (or the FOOOCUSR_API_KEYS env var) is set, every /v1 endpoint and /metrics require
     `Authorization: Bearer <key>` or `X-API-Key: <key>`. POST requests are rate-limited per
     key (or per IP) to `rate_limit_per_minute` (default 30). JSON bodies are limited to 64 KiB,
     prompts to 2000 characters. /docs and /swagger.yaml stay public.
@@ -193,6 +193,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReadyResponse'
+  /metrics:
+    servers:
+      - url: http://localhost:8080
+    get:
+      summary: Prometheus metrics (enabled with `--metrics` or `metrics` in config.json).
+      operationId: metrics
+      responses:
+        '200':
+          description: Metrics in the Prometheus text format (0.0.4), prefixed with `fooocusr:`.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP fooocusr:requests_processing Number of jobs running.
+                # TYPE fooocusr:requests_processing gauge
+                fooocusr:requests_processing 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '501':
+          description: Metrics endpoint not enabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -243,7 +268,7 @@ components:
               type: string
             type:
               type: string
-              enum: [unauthorized, rate_limited]
+              enum: [unauthorized, rate_limited, not_supported_error]
     Job:
       type: object
       properties:
